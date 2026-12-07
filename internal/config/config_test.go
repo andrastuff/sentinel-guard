@@ -240,3 +240,13 @@ func TestMissingSecretFileWarnsInsteadOfFailing(t *testing.T) {
 		t.Fatalf("warnings %v", cfg.Warnings)
 	}
 }
+
+func TestEmailTemplateWithOnlyHostIsOff(t *testing.T) {
+	cfg, err := load(t, fakeHost(t), "SMTP_HOST=smtp.gmail.com\nSMTP_TLS=starttls\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Notify.Channels) != 0 {
+		t.Fatalf("channels %v", cfg.Notify.Channels)
+	}
+}

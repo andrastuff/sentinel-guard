@@ -52,12 +52,21 @@ Semua perintah menerima `-config <path>`; bawaan `/etc/sentinel-guard/sentinel.e
 ## Konfigurasi
 Format `KEY=nilai`, satu per baris. Variabel environment proses menimpa file. Key yang salah ketik diperingatkan oleh `doctor`.
 
-Rahasia sebaiknya disimpan di file terpisah yang hanya ada di host, supaya `sentinel.env` bisa disimpan dan dikirim ulang tanpa rahasia:
+Cara termudah: ubah langsung di host, lalu muat ulang.
 ```sh
-SMTP_PASSWORD_FILE=smtp_password          # di sentinel.env; relatif ke folder sentinel.env
-install -m 600 /dev/stdin /etc/sentinel-guard/smtp_password   # tempel, Enter, Ctrl-D
+nano /etc/sentinel-guard/sentinel.env     # izin 600, hanya root
+sentinel doctor && systemctl restart sentinel-guard
 ```
-Berlaku untuk `SMTP_PASSWORD`, `TELEGRAM_BOT_TOKEN`, `DEADMAN_URL`, `WEBHOOK_TOKEN`, `CROWDSEC_API_KEY`. Selama file belum ada, agen tetap jalan dan saluran itu mati (diperingatkan `doctor`). Daftar lengkap dengan penjelasan: `deploy/example/sentinel.env.example` (dibuat dari registri yang sama dengan kode).
+Contoh email Gmail (butuh app password, bukan password akun):
+```sh
+SMTP_HOST=smtp.gmail.com
+SMTP_USERNAME=alert@contoh.com
+SMTP_PASSWORD=abcdabcdabcdabcd       # 16 huruf app password, tanpa spasi
+SMTP_TO=tim@contoh.com
+```
+Selama isian email belum lengkap, email dianggap belum aktif; agen tetap berjalan.
+
+Opsional, bila `sentinel.env` dikelola dari luar host (mis. repo konfigurasi): rahasia bisa ditaruh di file terpisah dengan `NAMA_FILE=path` (mis. `SMTP_PASSWORD_FILE=smtp_password`, relatif ke folder `sentinel.env`). Berlaku untuk `SMTP_PASSWORD`, `TELEGRAM_BOT_TOKEN`, `DEADMAN_URL`, `WEBHOOK_TOKEN`, `CROWDSEC_API_KEY`. Daftar lengkap dengan penjelasan: `deploy/example/sentinel.env.example` (dibuat dari registri yang sama dengan kode).
 
 Yang paling sering diubah:
 | Variabel | Bawaan | Arti |

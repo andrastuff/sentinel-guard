@@ -81,9 +81,10 @@ type Email struct {
 	To                                  []string
 }
 
-// EmailConfig mengembalikan (nil, nil) bila SMTP_HOST kosong (email nonaktif).
+// EmailConfig mengembalikan (nil, nil) bila email belum diisi: SMTP_HOST kosong,
+// atau host sudah ada (templat) tetapi akun, pengirim, dan penerima masih kosong.
 func (e Env) EmailConfig() (*Email, error) {
-	if e.get("SMTP_HOST") == "" {
+	if e.get("SMTP_HOST") == "" || (e.get("SMTP_USERNAME") == "" && e["SMTP_PASSWORD"] == "" && e.get("SMTP_FROM") == "" && e.get("SMTP_TO") == "") {
 		return nil, nil
 	}
 	cfg := &Email{
