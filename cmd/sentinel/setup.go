@@ -34,16 +34,32 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "init: %s sudah ada. Ubah langsung, atau jalankan ulang dengan -force (salinan lama disimpan sebagai .bak)\n", *path)
 		return 1
 	}
-	detected, err := config.LoadWith("", config.RealHost(), noLookup)
-	if err != nil {
+	if err := initConfig(*path, *crowdsec, *auditRules, stdout); err != nil {
 		fmt.Fprintln(stderr, "init:", err)
 		return 1
+	}
+	fmt.Fprint(stdout, `
+Langkah berikutnya:
+  1. Isi saluran email:  sentinel set SMTP_HOST=smtp.gmail.com SMTP_USERNAME=... SMTP_TO=...
+                         sentinel set SMTP_PASSWORD        (diminta tanpa ditampilkan)
+     atau Telegram:      sentinel set TELEGRAM_BOT_TOKEN   lalu   sentinel set TELEGRAM_CHAT_ID=...
+  2. Setujui key SSH tim: sentinel keys   lalu   sentinel keys trust <fingerprint>
+  3. Pasang service:      sentinel install
+`)
+	return 0
+}
+
+// initConfig mendeteksi host lalu menulis sentinel.env dan known_keys.txt.
+func initConfig(path string, crowdsec, auditRules bool, stdout io.Writer) error {
+	detected, err := config.LoadWith("", config.RealHost(), noLookup)
+	if err != nil {
+		return err
 	}
 	values := map[string]string{"SENTINEL_HOST_LABEL": detected.HostLabel}
 	fmt.Fprintf(stdout, "Terdeteksi: profil %s; sumber %s; user web %s\n",
 		strings.Join(detected.Profiles, ","), strings.Join(detected.Sources, ","), orNone(detected.Collectors.Process.WatchUsers))
 
-	if *crowdsec {
+	if crowdsec {
 		if _, err := exec.LookPath("cscli"); err == nil {
 			name, key, err := setup.CreateCrowdSecBouncer(context.Background(), detected.HostLabel)
 			if err != nil {
@@ -57,36 +73,26 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if err := setup.WriteFileAtomic(*path, []byte(setup.RenderEnv(detected, values, time.Now())), 0600, true); err != nil {
-		fmt.Fprintln(stderr, "init:", err)
-		return 1
+	if err := setup.WriteFileAtomic(path, []byte(setup.RenderEnv(detected, values, time.Now())), 0600, true); err != nil {
+		return err
 	}
-	fmt.Fprintln(stdout, "Konfigurasi :", *path)
+	fmt.Fprintln(stdout, "Konfigurasi :", path)
 
-	knownPath := filepath.Join(filepath.Dir(*path), "known_keys.txt")
+	knownPath := filepath.Join(filepath.Dir(path), "known_keys.txt")
 	keys := setup.ListHostKeys(setup.AuthorizedKeyFiles(), collector.KnownKeys{})
 	if _, err := os.Stat(knownPath); os.IsNotExist(err) {
 		if err := setup.WriteFileAtomic(knownPath, []byte(setup.RenderKnownKeys(keys)), 0600, false); err != nil {
-			fmt.Fprintln(stderr, "init:", err)
-			return 1
+			return err
 		}
 		fmt.Fprintf(stdout, "Key SSH     : %d key ditemukan, ditulis sebagai komentar di %s (perlu disetujui)\n", len(keys), knownPath)
 	} else {
 		fmt.Fprintln(stdout, "Key SSH     :", knownPath, "sudah ada (tidak diubah)")
 	}
 
-	if *auditRules {
+	if auditRules {
 		installAuditRules(detected, stdout)
 	}
-
-	fmt.Fprintf(stdout, `
-Langkah berikutnya:
-  1. Isi saluran di %s: TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID, dan/atau SMTP_*. Disarankan juga DEADMAN_URL.
-  2. Setujui key SSH tim:  sentinel keys   lalu   sentinel keys trust <fingerprint>
-  3. Periksa:              sentinel doctor && sentinel test-notify
-  4. Jalankan:             systemctl enable --now sentinel-guard
-`, *path)
-	return 0
+	return nil
 }
 
 func installAuditRules(cfg config.Config, stdout io.Writer) {

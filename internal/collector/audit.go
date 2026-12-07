@@ -16,6 +16,9 @@ import (
 	"github.com/andrastuff/sentinel-guard/internal/event"
 )
 
+// readOnlyAuditctl: auditctl yang hanya menampilkan status/aturan (-s, -l, -v).
+var readOnlyAuditctl = regexp.MustCompile(`^\S*auditctl( +-[slv])+ *$`)
+
 const (
 	maxAuditPending = 5000 // serial yang belum selesai (menunggu EOE)
 	maxAuditObs     = 200  // observasi per Collect, termasuk ringkasan overflow
@@ -664,6 +667,9 @@ func (r *auditRun) evaluate(ev *auditEvent) (auditFinding, bool) {
 	default:
 		f.rule = "audit." + key
 		f.sev = auditSeverity(mode)
+		if key == "audit_tools" && isExec && readOnlyAuditctl.MatchString(cmd) {
+			f.sev = event.Info // hanya membaca status/aturan, tidak mengubah apa pun
+		}
 		var target, verb string
 		switch {
 		case ev.cfg != nil:

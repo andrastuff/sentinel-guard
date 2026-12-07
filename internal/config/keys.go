@@ -101,3 +101,20 @@ func cutSuffix(s, suffix string) (string, bool) {
 	}
 	return s, false
 }
+
+// KeyByName mengembalikan definisi variabel; NAME_FILE dikenali untuk rahasia.
+func KeyByName(name string) (Key, bool) {
+	if !KnownKey(name) {
+		return Key{}, false
+	}
+	base, isFile := cutSuffix(name, "_FILE")
+	for _, k := range Keys {
+		if k.Name == name || (isFile && k.Name == base) {
+			if isFile {
+				return Key{Name: name, Group: k.Group}, true // path file, bukan rahasia
+			}
+			return k, true
+		}
+	}
+	return Key{}, false
+}

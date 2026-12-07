@@ -63,7 +63,7 @@ func TestAlertsAreBatchedIntoOneMessage(t *testing.T) {
 		t.Fatalf("want 1 alert message + 1 digest, got %v", s.subjects)
 	}
 	if !strings.HasPrefix(s.subjects[0], "[Sentinel][CRITICAL] web-01: 2 alert") || !strings.Contains(s.bodies[0], "+2 kejadian serupa") ||
-		!strings.Contains(s.bodies[0], "TIDAK TEPERCAYA") {
+		!strings.Contains(s.bodies[0], "dikutip apa adanya") {
 		t.Fatalf("alert message: %q\n%s", s.subjects[0], s.bodies[0])
 	}
 	if !strings.Contains(s.subjects[1], "RINGKASAN") || !strings.Contains(s.bodies[1], "ssh.login.known") {

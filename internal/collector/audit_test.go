@@ -391,3 +391,18 @@ func TestProgNames(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditReadOnlyAuditctlIsInfo(t *testing.T) {
+	c := newAudit(t)
+	c.KeySeverity["audit_tools"] = "critical"
+	o := only(t, collectAudit(t, c, append(execEvent(70, "1001", "0", "/usr/sbin/auditctl", "audit_tools", "auditctl", "-s"),
+		execEvent(71, "1001", "0", "/usr/sbin/auditctl", "audit_tools", "auditctl", "-l")...)...))
+	if o.Severity != event.Info {
+		t.Fatalf("read-only auditctl: %s %q", o.Severity, o.Title)
+	}
+	o = only(t, collectAudit(t, c, append(execEvent(72, "1001", "0", "/usr/sbin/auditctl", "audit_tools", "auditctl", "-s"),
+		execEvent(73, "1001", "0", "/usr/sbin/auditctl", "audit_tools", "auditctl", "-D")...)...))
+	if o.Severity != event.Critical {
+		t.Fatalf("auditctl -D must stay critical: %s %q", o.Severity, o.Title)
+	}
+}

@@ -26,6 +26,9 @@ const version = "0.2.0-dev"
 const usage = `Sentinel Guard ` + version + ` — agen keamanan host Linux
 
 Pemasangan:
+  sentinel install     [-audit-rules] [-no-start]   pasang/upgrade: program, service, konfigurasi, PANDUAN.md
+  sentinel uninstall   [-purge]                     copot (-purge: termasuk konfigurasi dan data)
+  sentinel set         KEY=nilai... | KEY           ubah sentinel.env (KEY saja = rahasia, diminta tanpa tampil)
   sentinel init        [-config path] [-force] [-crowdsec=false] [-audit-rules]
                        deteksi host, tulis sentinel.env + known_keys.txt
   sentinel keys        [-config path]                 daftar key SSH di host (dikenal/belum)
@@ -64,6 +67,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdInit(rest, stdout, stderr)
 	case "keys":
 		return cmdKeys(rest, stdout, stderr)
+	case "install":
+		return cmdInstall(rest, stdout, stderr)
+	case "uninstall":
+		return cmdUninstall(rest, stdout, stderr)
+	case "set":
+		return cmdSet(rest, os.Stdin, stdout, stderr)
 	case "doctor", "check-config":
 		return withConfig("doctor", rest, stdout, stderr, func(cfg config.Config, _ *flag.FlagSet) int { return doctor(cfg, stdout) })
 	case "test-notify":

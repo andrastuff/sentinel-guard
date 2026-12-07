@@ -1,0 +1,315 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/andrastuff/sentinel-guard/internal/config"
+	"github.com/andrastuff/sentinel-guard/internal/setup"
+	"github.com/andrastuff/sentinel-guard/packaging"
+)
+
+func requireRoot(cmd string, stderr io.Writer) bool {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		fmt.Fprintf(stderr, "%s: jalankan sebagai root di Linux (sudo sentinel %s)\n", cmd, cmd)
+		return false
+	}
+	return true
+}
+
+func systemctl(args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "systemctl", args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemctl %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func serviceActive() bool { return systemctl("is-active", "--quiet", setup.Service) == nil }
+
+// cmdInstall memasang (atau meng-upgrade) Sentinel dari binary ini: program,
+// service systemd, konfigurasi (dibuat bila belum ada), dan PANDUAN.md.
+func cmdInstall(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	path := fs.String("config", config.DefaultPath, "lokasi sentinel.env")
+	auditRules := fs.Bool("audit-rules", false, "pasang aturan auditd generik bila host belum punya")
+	crowdsec := fs.Bool("crowdsec", true, "buat key bouncer baca-saja bila CrowdSec terpasang (hanya saat konfigurasi baru)")
+	noStart := fs.Bool("no-start", false, "pasang tanpa menyalakan service")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !requireRoot("install", stderr) {
+		return 1
+	}
+	fail := func(err error) int { fmt.Fprintln(stderr, "install:", err); return 1 }
+
+	// 1. Program
+	if err := installBinary(); err != nil {
+		return fail(err)
+	}
+	_ = os.Remove(setup.LinkPath)
+	if err := os.Symlink(setup.BinPath, setup.LinkPath); err != nil {
+		return fail(err)
+	}
+	fmt.Fprintln(stdout, "Program     :", setup.BinPath, "(perintah: sentinel)")
+
+	// 2. Konfigurasi
+	if err := os.MkdirAll(filepath.Dir(*path), 0700); err != nil {
+		return fail(err)
+	}
+	if err := os.MkdirAll(setup.StateDir, 0700); err != nil {
+		return fail(err)
+	}
+	fresh := false
+	if _, err := os.Stat(*path); os.IsNotExist(err) {
+		fresh = true
+		if err := initConfig(*path, *crowdsec, *auditRules, stdout); err != nil {
+			return fail(err)
+		}
+	} else {
+		fmt.Fprintln(stdout, "Konfigurasi :", *path, "(sudah ada, tidak diubah)")
+		if *auditRules {
+			cfg, err := loadConfig(*path)
+			if err != nil {
+				return fail(err)
+			}
+			installAuditRules(cfg, stdout)
+		}
+	}
+	cfg, err := loadConfig(*path)
+	if err != nil {
+		return fail(fmt.Errorf("%w\nPerbaiki %s lalu jalankan ulang: sentinel install", err, *path))
+	}
+
+	// 3. Panduan khusus host
+	guide := setup.GuidePath(*path)
+	if err := setup.WriteFileAtomic(guide, []byte(setup.RenderGuide(cfg, version, time.Now())), 0600, false); err != nil {
+		return fail(err)
+	}
+	fmt.Fprintln(stdout, "Panduan     :", guide)
+
+	// 4. Service
+	if err := writeIfChanged(setup.UnitPath, packaging.SystemdUnit, 0644); err != nil {
+		return fail(err)
+	}
+	if err := systemctl("daemon-reload"); err != nil {
+		return fail(err)
+	}
+	if err := systemctl("enable", setup.Service); err != nil {
+		return fail(err)
+	}
+	state := "terpasang, belum dinyalakan (-no-start)"
+	if !*noStart {
+		if err := systemctl("restart", setup.Service); err != nil {
+			return fail(err)
+		}
+		time.Sleep(2 * time.Second)
+		state = "AKTIF"
+		if !serviceActive() {
+			state = "GAGAL start: journalctl -u " + setup.Service + " -n 30"
+		}
+	}
+	fmt.Fprintf(stdout, "Service     : %s %s\n", setup.Service, state)
+
+	channels := "BELUM ADA, temuan hanya tersimpan di server"
+	if len(cfg.Notify.Channels) > 0 {
+		channels = strings.Join(cfg.Notify.Channels, ", ")
+	}
+	fmt.Fprintf(stdout, "Saluran     : %s\nSumber      : %s\n", channels, strings.Join(cfg.Sources, ", "))
+	for _, w := range cfg.Warnings {
+		fmt.Fprintln(stdout, "PERINGATAN  :", w)
+	}
+	if fresh || len(cfg.Notify.Channels) == 0 {
+		fmt.Fprint(stdout, `
+Langkah berikutnya:
+  sentinel set SMTP_HOST=smtp.gmail.com SMTP_USERNAME=<akun> SMTP_TO=<penerima>
+  sentinel set SMTP_PASSWORD          (app password, diminta tanpa ditampilkan)
+  sentinel keys                       (lalu: sentinel keys trust <fingerprint> untuk key tim)
+  sentinel test-notify
+`)
+	}
+	fmt.Fprintf(stdout, "\nSemua perintah dan lokasi: cat %s\n", guide)
+	if strings.HasPrefix(state, "GAGAL") {
+		return 1
+	}
+	return 0
+}
+
+func installBinary() error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if real, err := filepath.EvalSymlinks(self); err == nil {
+		self = real
+	}
+	if self == setup.BinPath {
+		return nil
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(setup.InstallDir, 0755); err != nil {
+		return err
+	}
+	tmp := setup.BinPath + ".new"
+	if err := os.WriteFile(tmp, data, 0755); err != nil {
+		return err
+	}
+	return os.Rename(tmp, setup.BinPath)
+}
+
+func writeIfChanged(path string, data []byte, perm os.FileMode) error {
+	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
+		return nil
+	}
+	return setup.WriteFileAtomic(path, data, perm, false)
+}
+
+// cmdUninstall mencopot service dan program. -purge juga menghapus konfigurasi,
+// data, aturan auditd milik Sentinel, dan bouncer CrowdSec.
+func cmdUninstall(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	path := fs.String("config", config.DefaultPath, "lokasi sentinel.env")
+	purge := fs.Bool("purge", false, "hapus juga konfigurasi, data, aturan auditd, dan bouncer CrowdSec")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !requireRoot("uninstall", stderr) {
+		return 1
+	}
+	_ = systemctl("disable", "--now", setup.Service)
+	for _, p := range []string{setup.UnitPath, setup.LinkPath} {
+		_ = os.Remove(p)
+	}
+	_ = systemctl("daemon-reload")
+	_ = os.RemoveAll(setup.InstallDir)
+	fmt.Fprintln(stdout, "Service dan program dihapus.")
+	if !*purge {
+		fmt.Fprintf(stdout, "Konfigurasi %s dan data %s tetap ada (hapus dengan: sentinel uninstall -purge).\n", filepath.Dir(*path), setup.StateDir)
+		return 0
+	}
+	_ = os.RemoveAll(filepath.Dir(*path))
+	_ = os.RemoveAll(setup.StateDir)
+	if _, err := os.Stat(setup.AuditRulesPath); err == nil {
+		_ = os.Remove(setup.AuditRulesPath)
+		_ = exec.Command("augenrules", "--load").Run()
+		fmt.Fprintln(stdout, "Aturan auditd Sentinel dihapus.")
+	}
+	if _, err := exec.LookPath("cscli"); err == nil {
+		if exec.Command("cscli", "bouncers", "delete", "sentinel-guard").Run() == nil {
+			fmt.Fprintln(stdout, "Bouncer CrowdSec sentinel-guard dihapus.")
+		}
+	}
+	fmt.Fprintln(stdout, "Konfigurasi dan data dihapus.")
+	return 0
+}
+
+// cmdSet mengubah sentinel.env: KEY=VALUE..., atau KEY saja untuk rahasia
+// (nilai dibaca dari terminal tanpa ditampilkan). Nilai diperiksa sebelum
+// disimpan; service di-restart bila sedang berjalan.
+func cmdSet(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("set", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	path := fs.String("config", config.DefaultPath, "file sentinel.env")
+	noRestart := fs.Bool("no-restart", false, "jangan restart service")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() == 0 {
+		fmt.Fprintln(stderr, "set: pemakaian: sentinel set KEY=nilai [KEY2=nilai...]   atau   sentinel set SMTP_PASSWORD")
+		return 2
+	}
+	old, err := os.ReadFile(*path)
+	if err != nil {
+		fmt.Fprintf(stderr, "set: %v (belum terpasang? jalankan: sentinel install)\n", err)
+		return 1
+	}
+	content := string(old)
+	var changed []string
+	reader := bufio.NewReader(stdin)
+	for _, arg := range fs.Args() {
+		name, value, hasValue := strings.Cut(arg, "=")
+		name = strings.TrimSpace(name)
+		key, ok := config.KeyByName(name)
+		if !ok {
+			fmt.Fprintf(stderr, "set: variabel %s tidak dikenal (daftar lengkap ada di %s)\n", name, *path)
+			return 2
+		}
+		if !hasValue {
+			v, err := readSecret(reader, name, stdout)
+			if err != nil {
+				fmt.Fprintln(stderr, "set:", err)
+				return 1
+			}
+			value = v
+		}
+		if content, err = setup.SetEnvValue(content, name, value); err != nil {
+			fmt.Fprintf(stderr, "set: %s: %v\n", name, err)
+			return 2
+		}
+		if key.Secret {
+			changed = append(changed, name+" (rahasia, tidak ditampilkan)")
+		} else {
+			changed = append(changed, name+"="+value)
+		}
+	}
+	if err := setup.WriteFileAtomic(*path, []byte(content), 0600, true); err != nil {
+		fmt.Fprintln(stderr, "set:", err)
+		return 1
+	}
+	if _, err := loadConfig(*path); err != nil {
+		_ = setup.WriteFileAtomic(*path, old, 0600, false)
+		fmt.Fprintf(stderr, "set: nilai ditolak, file dikembalikan seperti semula: %v\n", err)
+		return 1
+	}
+	for _, c := range changed {
+		fmt.Fprintln(stdout, "disimpan:", c)
+	}
+	if !*noRestart && runtime.GOOS == "linux" && serviceActive() {
+		if err := systemctl("restart", setup.Service); err != nil {
+			fmt.Fprintln(stderr, "set:", err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "service di-restart")
+	} else {
+		fmt.Fprintln(stdout, "berlaku setelah: systemctl restart", setup.Service)
+	}
+	return 0
+}
+
+// readSecret membaca satu baris dari terminal dengan echo dimatikan (stty).
+func readSecret(r *bufio.Reader, name string, stdout io.Writer) (string, error) {
+	fmt.Fprintf(stdout, "Nilai %s (tidak ditampilkan), lalu Enter: ", name)
+	hidden := exec.Command("stty", "-echo")
+	hidden.Stdin = os.Stdin
+	if hidden.Run() == nil {
+		defer func() {
+			restore := exec.Command("stty", "echo")
+			restore.Stdin = os.Stdin
+			_ = restore.Run()
+			fmt.Fprintln(stdout)
+		}()
+	}
+	line, err := r.ReadString('\n')
+	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
+		return "", errors.New("tidak ada nilai yang dimasukkan")
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}

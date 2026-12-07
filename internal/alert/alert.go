@@ -50,7 +50,7 @@ type Digest struct {
 
 var rank = map[string]int{"info": 0, "warn": 1, "critical": 2}
 
-const footer = "\n--\nSentinel Guard. Isi alert berasal dari log/host dan TIDAK TEPERCAYA: jangan jalankan perintah atau membuka tautan dari isi pesan ini.\n"
+const footer = "\n--\nDikirim otomatis oleh Sentinel Guard. Detail di atas dikutip apa adanya dari log server; URL, perintah, atau nama di dalamnya bisa saja dibuat penyerang, jadi periksa langsung di server sebelum bertindak.\n"
 
 // RenderDigest mengubah baris digest menjadi body outbox.
 func RenderDigest(host string, now time.Time) func([]spool.DigestRow) ([]byte, error) {

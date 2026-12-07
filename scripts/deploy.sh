@@ -4,15 +4,20 @@
 #   scripts/deploy.sh <user@host>                      # host baru: sentinel init membuat konfigurasi di host
 #   scripts/deploy.sh <user@host> <folder-konfig>      # kirim juga sentinel.env + known_keys.txt dari folder ini
 #   scripts/deploy.sh <user@host> [folder] --dry-run   # tampilkan rencana saja
+#   scripts/deploy.sh <user@host> -audit-rules         # opsi lain diteruskan ke "sentinel install"
+#
+# Di host, semuanya dikerjakan "sentinel install": program, service, konfigurasi
+# (dibuat otomatis bila belum ada), dan panduan /etc/sentinel-guard/PANDUAN.md.
 #
 # Folder konfigurasi host disimpan DI LUAR repo (berisi rahasia). Contoh: deploy/example/.
 set -euo pipefail
 
 TARGET="${1:?tujuan ssh, mis. root@web-01.example.com}"
-CFG=""; DRY=""
+CFG=""; DRY=""; OPTS=()
 for a in "${@:2}"; do
   case "$a" in
     --dry-run) DRY=1 ;;
+    -*) OPTS+=("$a") ;;
     *) CFG="$(cd "$a" && pwd)" ;;
   esac
 done
@@ -33,7 +38,7 @@ mkdir -p "$OUT"
 (cd "$OUT" && sha256sum sentinel > sentinel.sha256 && cat sentinel.sha256)
 
 STAGE="/root/.sentinel-guard-deploy"
-FILES+=("$OUT/sentinel" "$OUT/sentinel.sha256" "$ROOT/packaging/systemd/sentinel-guard.service" "$ROOT/scripts/install.sh" "$ROOT/README.md")
+FILES+=("$OUT/sentinel" "$OUT/sentinel.sha256" "$ROOT/scripts/install.sh")
 
 if [ -n "$DRY" ]; then
   echo "== dry-run: akan mengirim ke $TARGET:$STAGE"; printf '  %s\n' "${FILES[@]}"; exit 0
@@ -48,4 +53,4 @@ else
 fi
 
 echo "== pasang"
-ssh "$TARGET" "bash $STAGE/install.sh $STAGE; rc=\$?; rm -rf $STAGE; exit \$rc"
+ssh "$TARGET" "bash $STAGE/install.sh $STAGE ${OPTS[*]:-}; rc=\$?; rm -rf $STAGE; exit \$rc"
