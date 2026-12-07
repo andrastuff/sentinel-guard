@@ -52,5 +52,5 @@ else
   scp -q "${FILES[@]}" "$TARGET:$STAGE/"
 fi
 
-echo "== pasang (mode senyap 5m agar warn/info tidak spam)"
-ssh "$TARGET" "if command -v sentinel >/dev/null 2>&1; then sentinel silence 5m deploy >/dev/null 2>&1 || true; fi; bash $STAGE/install.sh $STAGE ${OPTS[*]:-}; rc=\$?; rm -rf $STAGE; exit \$rc"
+echo "== pasang (mode senyap sementara selama deploy, lalu otomatis mati lagi)"
+ssh "$TARGET" "SILENCED_BY_DEPLOY=0; if command -v sentinel >/dev/null 2>&1 && ! sentinel silence status 2>/dev/null | grep -q AKTIF; then sentinel silence 5m deploy >/dev/null 2>&1 && SILENCED_BY_DEPLOY=1 || true; fi; bash $STAGE/install.sh $STAGE ${OPTS[*]:-}; rc=\$?; rm -rf $STAGE; if [ \"\$SILENCED_BY_DEPLOY\" = 1 ] && command -v sentinel >/dev/null 2>&1; then sentinel silence off >/dev/null 2>&1 || true; fi; exit \$rc"
