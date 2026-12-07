@@ -1,0 +1,41 @@
+[Unit]
+Description=Sentinel Guard host security agent
+Documentation=file:///opt/sentinel-guard/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/sentinel-guard/sentinel run -config /etc/sentinel-guard/sentinel.toml
+Restart=always
+RestartSec=5
+
+# Berjalan sebagai root karena perlu membaca /root/.ssh, auth.log, dan /proc
+# semua proses. Hak lain dibatasi: tidak bisa menulis di luar state_dir.
+User=root
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/sentinel-guard
+StateDirectory=sentinel-guard
+StateDirectoryMode=0700
+# PrivateTmp harus mati: collector process memeriksa /tmp dan /var/tmp milik host.
+PrivateTmp=no
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+# Jangan membebani server.
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=10%
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

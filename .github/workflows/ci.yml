@@ -1,0 +1,44 @@
+name: Sentinel CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+      - run: test -z "$(gofmt -l ./cmd ./internal)"
+      - run: go vet ./...
+      - run: go run honnef.co/go/tools/cmd/staticcheck@v0.6.1 ./...
+      - run: go test -race ./...
+
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    env:
+      GOOS: linux
+      GOARCH: ${{ matrix.arch }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+      - run: |
+          binary="sentinel-linux-$GOARCH"
+          go build -trimpath -o "$binary" ./cmd/sentinel
+          sha256sum "$binary" > "$binary.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-linux-${{ matrix.arch }}
+          path: |
+            sentinel-linux-${{ matrix.arch }}
+            sentinel-linux-${{ matrix.arch }}.sha256

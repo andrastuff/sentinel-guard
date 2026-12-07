@@ -1,0 +1,86 @@
+# Contoh konfigurasi Sentinel Guard. Salin folder ini ke luar repo (mis. ~/sentinel-hosts/web-01/),
+# sesuaikan, lalu pasang dengan: scripts/deploy.sh ~/sentinel-hosts/web-01 root@<host>
+# Dipasang ke /etc/sentinel-guard/sentinel.toml. Kredensial di sentinel.env (tidak di-commit).
+host_label = "web-01"
+state_dir  = "/var/lib/sentinel-guard"
+env_file   = "sentinel.env"
+
+# Penerima webhook opsional. Tanpa webhook, alert hanya lewat email/Telegram.
+# [webhook]
+# url = "https://receiver.example.com/api/security/v1/events"
+# token_file = "ingest.token"
+
+[notify]
+min_severity  = "warn"   # warn & critical dikirim segera; info masuk digest
+cooldown      = "15m"    # alert dengan kunci sama ditahan 15 menit, jumlahnya dilaporkan
+digest_hour   = 7        # ringkasan harian jam 07:00 waktu lokal host
+deadman_every = "5m"     # ping DEADMAN_URL (healthchecks.io); berhenti = agen mati
+
+[rules.severity]
+# Contoh: login dengan key tim diberitahukan segera (bawaan: info, masuk digest).
+# Hapus baris ini bila cukup lewat ringkasan harian.
+"ssh.login.known" = "warn"
+
+[collectors.ssh]
+every           = "5s"
+auth_log        = "/var/log/auth.log"
+known_keys_file = "known_keys.txt"
+
+[collectors.persistence]
+every = "60s"
+# Daftar ini MENGGANTIKAN daftar bawaan, jadi semua path penting ditulis ulang.
+watch = [
+  { glob = "/root/.ssh/authorized_keys*",         severity = "critical" },
+  { glob = "/home/*/.ssh/authorized_keys*",       severity = "critical" },
+  { glob = "/var/www/.ssh/authorized_keys*",      severity = "critical" },
+  { glob = "/etc/passwd",                         severity = "critical" },
+  { glob = "/etc/group",                          severity = "warn" },
+  { glob = "/etc/sudoers",                        severity = "critical" },
+  { glob = "/etc/sudoers.d/*",                    severity = "critical" },
+  { glob = "/etc/ld.so.preload",                  severity = "critical" },
+  { glob = "/etc/ssh/sshd_config",                severity = "warn" },
+  { glob = "/etc/ssh/sshd_config.d/*",            severity = "warn" },
+  { glob = "/etc/pam.d/*",                        severity = "warn" },
+  { glob = "/var/spool/cron/crontabs/*",          severity = "critical" },
+  { glob = "/etc/crontab",                        severity = "warn" },
+  { glob = "/etc/cron.d/*",                       severity = "warn" },
+  { glob = "/etc/systemd/system/*.service",       severity = "warn" },
+  { glob = "/etc/systemd/system/*.timer",         severity = "warn" },
+  { glob = "/etc/systemd/system/*/*.service",     severity = "warn" },
+  { glob = "/etc/supervisor/conf.d/*",            severity = "warn" },
+  { glob = "/etc/nginx/conf.d/*",                 severity = "warn" },
+  { glob = "/etc/nginx/sites-enabled/*",          severity = "warn" },
+  { glob = "/etc/php/*/fpm/pool.d/*",             severity = "warn" },
+  { glob = "/var/www/*/bootstrap/cache/*.php",    severity = "warn", scan_ioc = true },
+  { glob = "/var/www/*/public/*.php",             severity = "critical", scan_ioc = true },
+  { glob = "/var/www/*/.env",                     severity = "warn" },
+  { glob = "/var/www/*/src/.env",                 severity = "warn" },
+  # Self-protection: perubahan config/binary agen.
+  { glob = "/etc/sentinel-guard/*",               severity = "critical" },
+  { glob = "/opt/sentinel-guard/sentinel",        severity = "critical" },
+  { glob = "/etc/systemd/system/sentinel-guard.service", severity = "critical" },
+]
+
+[collectors.process]
+every       = "15s"
+watch_users = ["www-data"]
+
+[collectors.listen]
+every = "60s"
+
+[collectors.weblog]
+every          = "60s"
+globs          = ["/var/log/nginx/*access.log"]
+scan_threshold = 600   # request per IP per menit
+enum_threshold = 60    # request ber-ID (?id=, UUID) per IP per menit
+ignore_ips     = []
+
+[collectors.applog]
+every             = "60s"
+globs             = ["/var/www/*/storage/logs/laravel*.log"]
+decrypt_threshold = 10
+
+[collectors.vault]
+enabled = true
+every   = "60s"
+addr    = "http://127.0.0.1:8200"

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel-guard/schemas/event.v1.json",
+  "title": "Sentinel event v1",
+  "type": "object",
+  "required": ["schema_version", "event_id", "type", "rule_id", "severity", "occurred_at", "boot_id", "sequence", "attributes"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "event_id": { "type": "string", "minLength": 8, "maxLength": 64, "description": "Unik per host, dipakai untuk dedup" },
+    "type": { "enum": ["heartbeat", "resource", "ssh_login", "sudo", "process", "persistence", "network", "web", "app_log", "service", "recovery", "agent"] },
+    "rule_id": { "type": "string", "maxLength": 64 },
+    "rule_version": { "type": "integer", "minimum": 1 },
+    "severity": { "enum": ["info", "warn", "critical"] },
+    "occurred_at": { "type": "string", "format": "date-time" },
+    "boot_id": { "type": "string", "maxLength": 64 },
+    "sequence": { "type": "integer", "minimum": 0 },
+    "attributes": { "type": "object", "description": "Bukti terstruktur. Ukuran dibatasi per tipe (default maks 8 KiB). Tidak boleh berisi kredensial, isi file, atau environment proses." }
+  }
+}

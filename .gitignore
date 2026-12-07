@@ -1,0 +1,8 @@
+/sentinel
+/sentinel.exe
+/dist/
+# Konfigurasi host nyata disimpan DI LUAR repo. Hanya contoh generik yang di-commit.
+/deploy/*
+!/deploy/example/
+/deploy/example/sentinel.env
+/deploy/example/ingest.token
