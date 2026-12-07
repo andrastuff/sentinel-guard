@@ -369,9 +369,16 @@ func (cfg *Config) fromEnv(h Host, baseDir string) error {
 	switch v := e.getOr("SSH_AUTH_LOG", "auto"); v {
 	case "auto":
 		c.SSH.AuthLog = "/var/log/auth.log"
-		if !h.exists("/var/log/auth.log") && h.exists("/var/log/secure") {
+		switch {
+		case h.exists("/var/log/auth.log"):
+			c.SSH.AuthLog = "/var/log/auth.log"
+		case h.exists("/var/log/secure"):
 			c.SSH.AuthLog = "/var/log/secure"
+		case (h.exists("/run/systemd/journal") || h.exists("/run/log/journal") || h.exists("/var/log/journal")) && h.hasCmd("journalctl"):
+			c.SSH.AuthLog = "journald"
 		}
+	case "journal", "journald":
+		c.SSH.AuthLog = "journald"
 	default:
 		c.SSH.AuthLog = v
 	}
@@ -402,7 +409,7 @@ func (cfg *Config) fromEnv(h Host, baseDir string) error {
 
 	// Sumber aktif.
 	available := map[string]bool{
-		"ssh":         h.exists(c.SSH.AuthLog),
+		"ssh":         c.SSH.AuthLog == "journald" || h.exists(c.SSH.AuthLog),
 		"persistence": true,
 		"process":     h.exists("/proc/1"),
 		"listen":      h.exists("/proc/net/tcp"),

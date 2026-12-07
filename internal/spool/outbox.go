@@ -28,11 +28,12 @@ type DigestEntry struct {
 }
 
 // Batch adalah hasil satu putaran collector yang disimpan secara atomik:
-// event (untuk webhook), notifikasi, digest, dan cursor collector.
+// event (untuk webhook), notifikasi, digest, history, dan cursor collector.
 type Batch struct {
 	Events  []event.Event
 	Outbox  []Message
 	Digest  []DigestEntry
+	History []HistoryEntry
 	Cursors []Cursor
 }
 
@@ -100,6 +101,9 @@ ON CONFLICT(rule_id) DO UPDATE SET count = count + 1, last_at = excluded.last_at
 			d.RuleID, now.UnixMilli(), now.UnixMilli(), d.Sample); err != nil {
 			return err
 		}
+	}
+	if err := q.commitHistory(ctx, tx, b.History, now); err != nil {
+		return err
 	}
 	for _, c := range b.Cursors {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO cursors VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET value=excluded.value", c.Source, c.Value); err != nil {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"sort"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/andrastuff/sentinel-guard/internal/collector"
 	"github.com/andrastuff/sentinel-guard/internal/config"
 	"github.com/andrastuff/sentinel-guard/internal/event"
+	"github.com/andrastuff/sentinel-guard/internal/setup"
 )
 
 const version = "0.2.0-dev"
@@ -39,6 +41,8 @@ Pemasangan:
 
 Operasional:
   sentinel run         [-config path]                 jalankan agen (dipakai systemd)
+  sentinel recent      [-config path] [-since 24h|2026-12-07] [-until ...] [-severity warn] [-rule ssh.] [-json]
+                       ringkasan temuan terakhir dari spool.db (read-only)
   sentinel silence     [-config path] 30m [alasan]    mode senyap (mis. saat deploy): hanya critical dikirim
   sentinel silence     [-config path] off|status
   sentinel scan-once   [-config path] [-from-start] [-only a,b] [-summary]
@@ -82,6 +86,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return withConfig(cmd, rest, stdout, stderr, func(cfg config.Config, fs *flag.FlagSet) int { return silence(cfg, fs.Args(), stdout, stderr) })
 	case "scan-once":
 		return cmdScanOnce(rest, stdout, stderr)
+	case "recent":
+		return cmdRecent(rest, stdout, stderr)
 	case "run":
 		return withConfig(cmd, rest, stdout, stderr, func(cfg config.Config, _ *flag.FlagSet) int {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -199,21 +205,15 @@ func doctor(cfg config.Config, stdout io.Writer) int {
 	}
 
 	if cfg.Collectors.SSH.Enabled || cfg.Collectors.Persistence.Enabled {
-		known, _ := collector.LoadKnownKeys(cfg.Collectors.SSH.KnownKeysFile)
-		unknown := 0
-		for _, k := range hostKeys(cfg) {
-			if !k.Known {
-				unknown++
-			}
+		reportSSHKeyStatus(cfg, setup.SSHAuthorizedKeyPaths(""), setup.AuthorizedKeyFiles(), stdout)
+	}
+	if cfg.Collectors.SSH.Enabled && cfg.Collectors.SSH.AuthLog == "journald" {
+		if _, err := exec.LookPath("journalctl"); err != nil {
+			row("ssh", "GAGAL: journalctl tidak ditemukan")
+			code = 1
+		} else {
+			row("ssh", "journald (systemd)")
 		}
-		msg := fmt.Sprintf("%d terdaftar (%s)", len(known), cfg.Collectors.SSH.KnownKeysFile)
-		if unknown > 0 {
-			msg += fmt.Sprintf(", %d key di host BELUM terdaftar: periksa dengan \"sentinel keys\"", unknown)
-		}
-		if len(known) == 0 {
-			msg += " — deteksi key asing NONAKTIF"
-		}
-		row("key SSH tim", msg)
 	}
 	if cfg.Collectors.Audit.Enabled {
 		if f, err := os.Open(cfg.Collectors.Audit.Log); err != nil {
@@ -246,6 +246,39 @@ func orNone(s []string) string {
 		return "(tidak ada)"
 	}
 	return strings.Join(s, ", ")
+}
+
+func reportSSHKeyStatus(cfg config.Config, sshAuthFiles, allHostKeyFiles []string, stdout io.Writer) {
+	known, _ := collector.LoadKnownKeys(cfg.Collectors.SSH.KnownKeysFile)
+	unknown := 0
+	for _, k := range setup.ListHostKeys(allHostKeyFiles, known) {
+		if !k.Known {
+			unknown++
+		}
+	}
+	msg := fmt.Sprintf("%d terdaftar (%s)", len(known), cfg.Collectors.SSH.KnownKeysFile)
+	if unknown > 0 {
+		msg += fmt.Sprintf(", %d key di host BELUM terdaftar: periksa dengan \"sentinel keys\"", unknown)
+	}
+	if len(known) == 0 {
+		msg += " — deteksi key asing NONAKTIF"
+	}
+	fmt.Fprintf(stdout, "  %-13s: %s\n", "key SSH tim", msg)
+
+	stale := setup.StaleKnownKeys(sshAuthFiles, known)
+	if len(stale) == 0 {
+		return
+	}
+	var items []string
+	for _, s := range stale {
+		if s.Label != "" {
+			items = append(items, fmt.Sprintf("%s (%s)", s.Fingerprint, s.Label))
+		} else {
+			items = append(items, s.Fingerprint)
+		}
+	}
+	fmt.Fprintf(stdout, "  PERINGATAN   : %d key di %s tidak ada lagi di .ssh/authorized_keys atau .ssh/authorized_keys2 (key usang): %s — hapus dengan: sentinel keys remove <fingerprint>\n",
+		len(stale), cfg.Collectors.SSH.KnownKeysFile, strings.Join(items, ", "))
 }
 
 func cmdScanOnce(args []string, stdout, stderr io.Writer) int {

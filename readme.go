@@ -8,3 +8,8 @@ import _ "embed"
 //
 //go:embed README.md
 var Readme string
+
+// AgentGuide adalah isi AGENT.md saat binary di-build.
+//
+//go:embed AGENT.md
+var AgentGuide string

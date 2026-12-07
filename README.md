@@ -105,6 +105,7 @@ sentinel set DEADMAN_URL
 | Mode senyap (mis. saat deploy): hanya critical dan realtime yang dikirim | `sentinel silence 30m deploy` (1m sampai 24h) |
 | Akhiri mode senyap | `sentinel silence off` |
 | Periksa konfigurasi | `sentinel doctor` |
+| Ringkasan temuan 24 jam terakhir | `sentinel recent` (tambah `-json` untuk AI agent) |
 | Kirim pesan uji | `sentinel test-notify` |
 | Lihat panduan di server | `cat /etc/sentinel-guard/PANDUAN.md` |
 
@@ -227,6 +228,8 @@ sudo sentinel uninstall -purge   # hapus semuanya, termasuk konfigurasi dan data
 | Daftar aturan | `/etc/sentinel-guard/rules.conf` |
 | Key SSH tim yang sah | `/etc/sentinel-guard/known_keys.txt` |
 | Panduan di server | `/etc/sentinel-guard/PANDUAN.md` |
+| Panduan AI agent di server | `/etc/sentinel-guard/AGENT.md` |
+| Template skill agent (lintas AI & Viper Pro) | `skills/sentinel-guard/SKILL.md` (di repo) |
 | Program | `/opt/sentinel-guard/sentinel` (perintah `sentinel`) |
 | Antrean dan state | `/var/lib/sentinel-guard` |
 | Service | `sentinel-guard` |

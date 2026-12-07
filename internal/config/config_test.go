@@ -340,3 +340,22 @@ func TestLegacyPathDiffers(t *testing.T) {
 		t.Fatalf("LegacyPath = %q, DefaultPath = %q", LegacyPath, DefaultPath)
 	}
 }
+
+func TestSSHAutoSelectsJournaldWithoutRsyslog(t *testing.T) {
+	root := t.TempDir()
+	touch(t, root, "/run/systemd/journal/")
+	h := Host{
+		Root:     root,
+		Hostname: func() (string, error) { return "minimal-01", nil },
+		Addrs:    func() ([]string, error) { return []string{"127.0.0.1"}, nil },
+		HasCmd:   func(name string) bool { return name == "journalctl" },
+	}
+	cfg, err := load(t, h, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Collectors.SSH.AuthLog != "journald" || !cfg.Collectors.SSH.Enabled {
+		t.Fatalf("expected ssh source journald enabled on host without rsyslog, got AuthLog=%q Enabled=%v Sources=%v",
+			cfg.Collectors.SSH.AuthLog, cfg.Collectors.SSH.Enabled, cfg.Sources)
+	}
+}

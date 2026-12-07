@@ -45,7 +45,7 @@ var Keys = []Key{
 	{Group: "Pemantau dari luar", Name: "WEBHOOK_URL", Help: "Opsional: kirim semua event (schema v1) ke penerima HTTPS."},
 	{Group: "Pemantau dari luar", Name: "WEBHOOK_TOKEN", Secret: true},
 
-	{Group: "SSH", Name: "SSH_AUTH_LOG", Default: "auto", Help: "auto = /var/log/auth.log atau /var/log/secure."},
+	{Group: "SSH", Name: "SSH_AUTH_LOG", Default: "auto", Help: "auto = /var/log/auth.log, /var/log/secure, atau journald (host tanpa rsyslog)."},
 	{Group: "SSH", Name: "SSH_KNOWN_KEYS", Default: "known_keys.txt", Help: "Daftar fingerprint key tim yang sah (relatif terhadap file ini). Buat dengan: sentinel keys"},
 
 	{Group: "File penting", Name: "WATCH_CRITICAL", Help: "Tambahan glob file yang perubahannya critical, dipisah koma."},

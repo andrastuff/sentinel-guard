@@ -93,6 +93,53 @@ func TestTailRestartsAfterTruncation(t *testing.T) {
 	}
 }
 
+func TestSSHCollectorJournald(t *testing.T) {
+	keys := filepath.Join(t.TempDir(), "known_keys.txt")
+	writeFile(t, keys, "SHA256:BDJJET25JWmoK7R57JTTXsL4HyGNgzg3ibGaHKUimEw alice\n")
+
+	var seenArgs [][]string
+	call := 0
+	c := &SSH{
+		AuthLog:       "journald",
+		KnownKeysFile: keys,
+		Interval:      time.Second,
+		JournalCmd: func(_ context.Context, args ...string) ([]byte, error) {
+			seenArgs = append(seenArgs, args)
+			call++
+			if call == 1 {
+				return []byte("-- cursor: s=cur1;i=1\n"), nil
+			}
+			lines := `{"__CURSOR":"s=cur2;i=2","SYSLOG_IDENTIFIER":"sshd-session","_PID":"4321","MESSAGE":"Accepted publickey for root from 198.51.100.1 port 22 ssh2: ED25519 SHA256:xBIDNRpRpbhKUXLfSYK4dMtEJna461koGB2cVAIrRYA"}` + "\n" +
+				`{"__CURSOR":"s=cur3;i=3","SYSLOG_IDENTIFIER":"sshd","_PID":"4322","MESSAGE":"Accepted publickey for deploy from 203.0.113.38 port 22 ssh2: ED25519 SHA256:BDJJET25JWmoK7R57JTTXsL4HyGNgzg3ibGaHKUimEw"}` + "\n"
+			return []byte(lines), nil
+		},
+	}
+
+	// Putaran pertama melompati histori lama lewat --show-cursor.
+	obs, state, err := c.Collect(context.Background(), "", time.Now())
+	if err != nil || len(obs) != 0 {
+		t.Fatalf("first run must skip history, got %+v %v", obs, err)
+	}
+	if !strings.Contains(strings.Join(seenArgs[0], " "), "--show-cursor") {
+		t.Fatalf("expected --show-cursor on first run, got %v", seenArgs[0])
+	}
+
+	// Putaran kedua membaca setelah cursor dan mem-parse sshd-session & sshd.
+	obs, nextState, err := c.Collect(context.Background(), state, time.Now())
+	if err != nil || len(obs) != 2 {
+		t.Fatalf("expected 2 observations, got %+v %v", obs, err)
+	}
+	if !strings.Contains(strings.Join(seenArgs[1], " "), "--after-cursor=s=cur1;i=1") {
+		t.Fatalf("expected --after-cursor, got %v", seenArgs[1])
+	}
+	if obs[0].RuleID != "ssh.login.unknown_key" || obs[1].RuleID != "ssh.login.known" {
+		t.Fatalf("unexpected rules: %+v", obs)
+	}
+	if !strings.Contains(nextState, "s=cur3;i=3") {
+		t.Fatalf("cursor did not advance: %s", nextState)
+	}
+}
+
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

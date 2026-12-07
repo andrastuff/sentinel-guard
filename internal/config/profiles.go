@@ -3,6 +3,7 @@ package config
 import (
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -14,11 +15,16 @@ type Host struct {
 	Root     string
 	Hostname func() (string, error)
 	Addrs    func() ([]string, error)
+	HasCmd   func(string) bool
 }
 
 // RealHost membaca sistem yang sedang berjalan.
 func RealHost() Host {
-	return Host{Hostname: os.Hostname, Addrs: interfaceIPs}
+	return Host{
+		Hostname: os.Hostname,
+		Addrs:    interfaceIPs,
+		HasCmd:   func(name string) bool { _, err := exec.LookPath(name); return err == nil },
+	}
 }
 
 func (h Host) path(p string) string {
@@ -58,6 +64,17 @@ func (h Host) glob(patterns ...string) []string {
 }
 
 func (h Host) any(patterns ...string) bool { return len(h.glob(patterns...)) > 0 }
+
+func (h Host) hasCmd(name string) bool {
+	if h.HasCmd != nil {
+		return h.HasCmd(name)
+	}
+	if h.Root != "" && h.Root != "/" {
+		return h.exists("/usr/bin/"+name) || h.exists("/bin/"+name)
+	}
+	_, err := exec.LookPath(name)
+	return err == nil
+}
 
 func (h Host) readFile(p string) ([]byte, error) { return os.ReadFile(h.path(p)) }
 

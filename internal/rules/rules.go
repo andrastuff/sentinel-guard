@@ -135,12 +135,6 @@ func (e *Engine) Decide(obs []collector.Observation, now time.Time) (spool.Batch
 		if realtime && sev != event.Critical {
 			route = Route{Channels: e.AllChannels}
 		}
-		if silenced && !realtime {
-			continue // mode senyap: hanya ringkasan harian
-		}
-		if len(route.Channels) == 0 {
-			continue
-		}
 		if silenced {
 			a.Attributes = withValue(attrs, "mode_senyap", silence.Reason)
 		}
@@ -155,6 +149,15 @@ func (e *Engine) Decide(obs []collector.Observation, now time.Time) (spool.Batch
 			continue
 		}
 		e.state[key] = &cool{Until: now.Add(e.Cooldown), RuleID: o.RuleID, Severity: string(sev), Title: title, First: now, Last: now}
+		if entry, ok := toHistoryEntry(a); ok {
+			b.History = append(b.History, entry)
+		}
+		if silenced && !realtime {
+			continue // mode senyap: hanya ringkasan harian & riwayat lokal
+		}
+		if len(route.Channels) == 0 {
+			continue
+		}
 		msgs, err := e.messages(a, route, now, realtime)
 		if err != nil {
 			return spool.Batch{}, err
@@ -204,6 +207,9 @@ func (e *Engine) Tick(now time.Time) (spool.Batch, error) {
 		}
 		// Jendela baru: aktivitas lanjutan digabung ke ringkasan berikutnya.
 		e.state[key] = &cool{Until: now.Add(e.Cooldown), RuleID: c.RuleID, Severity: c.Severity, Title: c.Title, First: now, Last: now}
+		if entry, ok := toHistoryEntry(a); ok {
+			b.History = append(b.History, entry)
+		}
 		if len(route.Channels) == 0 {
 			continue
 		}
@@ -320,6 +326,29 @@ func withValue(attrs map[string]any, key string, value any) map[string]any {
 	}
 	out[key] = value
 	return out
+}
+
+func toHistoryEntry(a alert.Alert) (spool.HistoryEntry, bool) {
+	body, err := json.Marshal(a)
+	if err != nil {
+		return spool.HistoryEntry{}, false
+	}
+	if len(body) > spool.MaxMessageBytes {
+		a.Attributes = map[string]any{"note": "atribut dipotong karena terlalu besar"}
+		if body, err = json.Marshal(a); err != nil || len(body) > spool.MaxMessageBytes {
+			return spool.HistoryEntry{}, false
+		}
+	}
+	return spool.HistoryEntry{
+		EventID:    a.EventID,
+		OccurredAt: a.OccurredAt,
+		RuleID:     a.RuleID,
+		Type:       a.Type,
+		Severity:   a.Severity,
+		Title:      a.Title,
+		Suppressed: a.Suppressed,
+		Body:       body,
+	}, true
 }
 
 func randomID() (string, error) {

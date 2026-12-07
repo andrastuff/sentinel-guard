@@ -32,8 +32,8 @@ func TestMigrateV1ToV2KeepsPending(t *testing.T) {
 	}
 	defer q.Close()
 	var version int
-	if err := q.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
-		t.Fatalf("want schema 2, got %d %v", version, err)
+	if err := q.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
+		t.Fatalf("want schema 3, got %d %v", version, err)
 	}
 	items, err := q.Batch(ctx, 10, time.UnixMilli(2))
 	if err != nil || len(items) != 1 || items[0].ID != "old" {

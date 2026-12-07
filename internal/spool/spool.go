@@ -77,6 +77,24 @@ CREATE TABLE IF NOT EXISTS digest (
 );
 PRAGMA user_version = 2;`
 
+// schemaV3 menambah tabel history (ring-buffer berumur terbatas) agar perintah
+// "sentinel recent" dapat memeriksa temuan terakhir meski notifikasi/webhook sudah ACK.
+const schemaV3 = `
+CREATE TABLE IF NOT EXISTS history (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL,
+    occurred_at INTEGER NOT NULL,
+    rule_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    title TEXT NOT NULL,
+    suppressed INTEGER NOT NULL DEFAULT 0,
+    body BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS history_time ON history (occurred_at DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS history_sev ON history (severity, occurred_at DESC);
+PRAGMA user_version = 3;`
+
 func Open(ctx context.Context, path string, maxBytes int64, maxAge time.Duration) (*Queue, error) {
 	absPath, err := filepath.Abs(path)
 	if err != nil {
@@ -128,7 +146,12 @@ func initialize(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, schemaV2); err != nil {
 			return err
 		}
+		fallthrough
 	case 2:
+		if _, err := tx.ExecContext(ctx, schemaV3); err != nil {
+			return err
+		}
+	case 3:
 	default:
 		return fmt.Errorf("unsupported spool schema version %d", version)
 	}

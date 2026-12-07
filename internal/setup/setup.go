@@ -103,6 +103,12 @@ type HostKey struct {
 	Label                      string // label di known_keys bila sudah dikenal
 }
 
+// StaleKey adalah fingerprint di known_keys.txt yang tidak lagi ditemukan di authorized_keys aktif.
+type StaleKey struct {
+	Fingerprint string
+	Label       string
+}
+
 // AuthorizedKeyFiles mengembalikan authorized_keys milik root dan semua user.
 func AuthorizedKeyFiles() []string {
 	var out []string
@@ -111,6 +117,56 @@ func AuthorizedKeyFiles() []string {
 		out = append(out, m...)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// SSHAuthorizedKeyPaths mengembalikan path standar AuthorizedKeysFile sshd
+// (.ssh/authorized_keys dan .ssh/authorized_keys2) untuk root dan /home/*.
+func SSHAuthorizedKeyPaths(root string) []string {
+	base := func(p string) string {
+		if root == "" || root == "/" {
+			return p
+		}
+		return filepath.Join(root, filepath.FromSlash(p))
+	}
+	patterns := []string{
+		base("/root/.ssh/authorized_keys"),
+		base("/root/.ssh/authorized_keys2"),
+		base("/home/*/.ssh/authorized_keys"),
+		base("/home/*/.ssh/authorized_keys2"),
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, pat := range patterns {
+		matches, _ := filepath.Glob(pat)
+		for _, m := range matches {
+			if !seen[m] {
+				seen[m] = true
+				out = append(out, m)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// StaleKnownKeys mencari fingerprint di known_keys.txt yang tidak lagi ada di
+// file authorized_keys / authorized_keys2 mana pun.
+func StaleKnownKeys(files []string, known collector.KnownKeys) []StaleKey {
+	if len(known) == 0 {
+		return nil
+	}
+	present := map[string]bool{}
+	for _, k := range ListHostKeys(files, known) {
+		present[k.Fingerprint] = true
+	}
+	var out []StaleKey
+	for fp, label := range known {
+		if !present[fp] {
+			out = append(out, StaleKey{Fingerprint: fp, Label: label})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Fingerprint < out[j].Fingerprint })
 	return out
 }
 

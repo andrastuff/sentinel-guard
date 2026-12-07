@@ -121,12 +121,17 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 
-	// 3. Panduan khusus host
+	// 3. Panduan khusus host (manusia dan AI agent)
 	guide := setup.GuidePath(*path)
 	if err := setup.WriteFileAtomic(guide, []byte(setup.RenderGuide(cfg, version, time.Now(), sentinelguard.Readme)), 0600, false); err != nil {
 		return fail(err)
 	}
 	fmt.Fprintln(stdout, "Panduan     :", guide)
+	agentGuide := setup.AgentGuidePath(*path)
+	if err := setup.WriteFileAtomic(agentGuide, []byte(setup.RenderAgentGuide(cfg, version, time.Now(), sentinelguard.AgentGuide)), 0600, false); err != nil {
+		return fail(err)
+	}
+	fmt.Fprintln(stdout, "Panduan AI  :", agentGuide)
 
 	// 4. Service
 	if err := writeIfChanged(setup.UnitPath, packaging.SystemdUnit, 0644); err != nil {

@@ -16,9 +16,10 @@ const (
 	BinPath    = InstallDir + "/sentinel"
 	LinkPath   = "/usr/local/bin/sentinel"
 	UnitPath   = "/etc/systemd/system/sentinel-guard.service"
-	StateDir   = "/var/lib/sentinel-guard"
-	Service    = "sentinel-guard"
-	GuideName  = "PANDUAN.md"
+	StateDir       = "/var/lib/sentinel-guard"
+	Service        = "sentinel-guard"
+	GuideName      = "PANDUAN.md"
+	AgentGuideName = "AGENT.md"
 )
 
 // QuoteEnv menulis nilai agar terbaca kembali persis sama oleh config.LoadEnv
@@ -99,6 +100,30 @@ func guidePath(envPath string) string {
 
 // GuidePath mengembalikan lokasi PANDUAN.md di samping sentinel.conf.
 func GuidePath(envPath string) string { return guidePath(envPath) }
+
+// AgentGuidePath mengembalikan lokasi AGENT.md di samping sentinel.conf.
+func AgentGuidePath(envPath string) string { return guidePathFor(envPath, AgentGuideName) }
+
+func guidePathFor(envPath, name string) string {
+	dir := envPath
+	if i := strings.LastIndex(dir, "/"); i >= 0 {
+		dir = dir[:i]
+	}
+	return dir + "/" + name
+}
+
+// RenderAgentGuide membuat AGENT.md untuk host: konteks host ini di atas, lalu panduan AI agent.
+func RenderAgentGuide(cfg config.Config, version string, now time.Time, agentDoc string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "<!-- Dibuat otomatis oleh sentinel install (versi %s) pada %s. -->\n\n",
+		version, now.In(cfg.Location).Format("2006-01-02 15:04 MST"))
+	fmt.Fprintf(&b, "# Konteks Host: %s\n\n", cfg.HostLabel)
+	fmt.Fprintf(&b, "- Konfigurasi: `%s`\n", cfg.Path)
+	fmt.Fprintf(&b, "- State & spool: `%s`\n", cfg.StateDir)
+	fmt.Fprintf(&b, "- Mode: `%s` | Sumber aktif: `%s`\n\n---\n\n", cfg.Mode, strings.Join(cfg.Sources, ", "))
+	b.WriteString(agentDoc)
+	return b.String()
+}
 
 func digestText(cfg config.Config) string {
 	if cfg.Notify.DigestHour < 0 {
