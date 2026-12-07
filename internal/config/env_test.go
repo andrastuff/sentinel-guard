@@ -60,3 +60,14 @@ func TestEnvValidationDoesNotLeakSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestSMTPFromNameOnlyUsesUsername(t *testing.T) {
+	env, err := LoadEnv(writeFixture(t, "x.env", "SMTP_HOST=smtp.example.test\nSMTP_TLS=tls\nSMTP_USERNAME=alert@example.test\nSMTP_PASSWORD=p\nSMTP_FROM=Sentinel Guard\nSMTP_TO=tim@example.test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := env.EmailConfig()
+	if err != nil || cfg.From != "Sentinel Guard <alert@example.test>" || cfg.Port != 465 {
+		t.Fatalf("cfg %+v err %v", cfg, err)
+	}
+}

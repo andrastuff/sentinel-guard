@@ -106,8 +106,12 @@ func (e Env) EmailConfig() (*Email, error) {
 		return nil, errors.New("SMTP_PORT must be a port number")
 	}
 	cfg.Port = p
-	if cfg.From == "" && strings.Contains(cfg.Username, "@") {
-		cfg.From = "Sentinel <" + cfg.Username + ">"
+	if !strings.Contains(cfg.From, "@") && strings.Contains(cfg.Username, "@") {
+		name := strings.Trim(cfg.From, `"<> `)
+		if name == "" {
+			name = "Sentinel"
+		}
+		cfg.From = name + " <" + cfg.Username + ">" // SMTP_FROM berisi nama saja
 	}
 	if _, err := mail.ParseAddress(cfg.From); err != nil {
 		return nil, errors.New("SMTP_FROM must be an email address")

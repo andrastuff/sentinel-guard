@@ -36,7 +36,7 @@ var Keys = []Key{
 	{Group: "Email (SMTP)", Name: "SMTP_TLS", Default: "starttls", Help: "starttls | tls | none (none hanya untuk relay lokal tanpa login)."},
 	{Group: "Email (SMTP)", Name: "SMTP_USERNAME", Help: "Akun pengirim, mis. alamat Gmail khusus alert."},
 	{Group: "Email (SMTP)", Name: "SMTP_PASSWORD", Secret: true, Help: "Gmail: app password 16 huruf tanpa spasi (bukan password akun)."},
-	{Group: "Email (SMTP)", Name: "SMTP_FROM", Help: "Kosong = Sentinel <SMTP_USERNAME>. Contoh: Sentinel <sentinel@example.com>"},
+	{Group: "Email (SMTP)", Name: "SMTP_FROM", Help: "Nama atau alamat pengirim. Kosong = Sentinel <SMTP_USERNAME>; nama saja (mis. Sentinel Guard) = nama itu dengan alamat SMTP_USERNAME."},
 	{Group: "Email (SMTP)", Name: "SMTP_TO", Help: "Penerima, dipisah koma."},
 
 	{Group: "Pemantau dari luar", Name: "DEADMAN_URL", Secret: true, Help: "URL ping HTTPS (mis. healthchecks.io). Bila agen mati, layanan itu yang memberi tahu. Sangat disarankan."},
