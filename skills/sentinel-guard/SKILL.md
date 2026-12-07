@@ -7,7 +7,14 @@ tags: ["security", "sentinel-guard", "linux", "triage", "ssh", "audit"]
 
 # Sentinel Guard Inspection & Triage Skill
 
-Gunakan skill ini saat diminta memeriksa keamanan, insiden terbaru, atau kesehatan **Sentinel Guard** pada server Linux yang mengizinkan akses operator.
+Gunakan skill ini saat diminta memeriksa keamanan, insiden terbaru, atau kesehatan **Sentinel Guard** pada server Linux yang mengizinkan akses operator. Skill ini berlaku umum untuk server mana pun yang dipantau Sentinel Guard.
+
+## Aturan Pemilihan Target Server (WAJIB)
+
+1. **Jangan pernah menebak atau otomatis memilih server** (termasuk dari memori/riwayat percakapan sebelumnya) jika pengguna belum menyebutkan **IP, hostname, atau alias SSH** secara eksplisit (mis. hanya mengetik `"cek sentinel"`).
+2. Bila target belum disebutkan:
+   - Anda boleh memeriksa hanya daftar nama alias `Host` di `~/.ssh/config` (jika ada, **tanpa** membuka koneksi SSH apa pun).
+   - **Wajib tanyakan terlebih dahulu** server/IP/alias mana yang ingin diperiksa (boleh tawarkan daftar alias dari `~/.ssh/config` sebagai pilihan) sebelum menjalankan koneksi SSH apa pun.
 
 ## Prasyarat & Batas Keselamatan
 
