@@ -216,11 +216,16 @@ func buildRecentWhere(f RecentFilter) (string, []any) {
 		clauses = append(clauses, "severity IN ('info', 'warn', 'critical')")
 	}
 	if p := strings.TrimSpace(f.RulePrefix); p != "" {
-		clauses = append(clauses, "rule_id LIKE ?")
-		args = append(args, p+"%")
+		clauses = append(clauses, `rule_id LIKE ? ESCAPE '\'`)
+		args = append(args, escapeSQLiteLike(p)+"%")
 	}
 	if len(clauses) == 0 {
 		return "", nil
 	}
 	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func escapeSQLiteLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
 }

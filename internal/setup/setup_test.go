@@ -150,6 +150,15 @@ func TestStaleKnownKeysWarningPaths(t *testing.T) {
 	if !foundYusril {
 		t.Fatalf("expected yusril stale key in %+v", stale)
 	}
+	hostFiles := authorizedKeyFilesIn(root)
+	for _, f := range hostFiles {
+		if strings.HasSuffix(f, ".bak") {
+			t.Fatalf("authorizedKeyFilesIn must ignore backup files, got %v", hostFiles)
+		}
+	}
+	if len(hostFiles) != 2 {
+		t.Fatalf("expected 2 active authorized_keys files (excluding .bak), got %v", hostFiles)
+	}
 }
 
 func TestRenderEnvKeepsValues(t *testing.T) {

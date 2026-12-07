@@ -109,15 +109,43 @@ type StaleKey struct {
 	Label       string
 }
 
-// AuthorizedKeyFiles mengembalikan authorized_keys milik root dan semua user.
+// AuthorizedKeyFiles mengembalikan authorized_keys milik root dan semua user
+// (mengabaikan file cadangan seperti .bak/.old/.disabled).
 func AuthorizedKeyFiles() []string {
+	return authorizedKeyFilesIn("")
+}
+
+func authorizedKeyFilesIn(root string) []string {
+	base := func(p string) string {
+		if root == "" || root == "/" {
+			return p
+		}
+		return filepath.Join(root, filepath.FromSlash(p))
+	}
 	var out []string
-	for _, g := range []string{"/root/.ssh/authorized_keys*", "/home/*/.ssh/authorized_keys*", "/var/www/.ssh/authorized_keys*"} {
+	for _, g := range []string{base("/root/.ssh/authorized_keys*"), base("/home/*/.ssh/authorized_keys*"), base("/var/www/.ssh/authorized_keys*")} {
 		m, _ := filepath.Glob(g)
-		out = append(out, m...)
+		for _, f := range m {
+			if !isBackupKeyFile(f) {
+				out = append(out, f)
+			}
+		}
 	}
 	sort.Strings(out)
 	return out
+}
+
+func isBackupKeyFile(path string) bool {
+	name := strings.ToLower(filepath.Base(path))
+	if strings.HasSuffix(name, "~") {
+		return true
+	}
+	for _, suf := range []string{".bak", ".old", ".orig", ".disabled", ".tmp", ".swp"} {
+		if strings.HasSuffix(name, suf) || strings.Contains(name, suf+".") {
+			return true
+		}
+	}
+	return false
 }
 
 // SSHAuthorizedKeyPaths mengembalikan path standar AuthorizedKeysFile sshd

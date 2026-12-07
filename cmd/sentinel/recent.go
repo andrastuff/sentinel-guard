@@ -191,6 +191,7 @@ func runRecent(cfg config.Config, opts recentOpts, stdout, stderr io.Writer) int
 
 	if opts.JSON {
 		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(out)
 		return 0

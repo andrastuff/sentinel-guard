@@ -58,7 +58,7 @@ Kedua cara menjalankan `sentinel install`, yang:
 - membuat konfigurasi `/etc/sentinel-guard/sentinel.conf` dari hasil deteksi server (bila belum ada; konfigurasi yang sudah ada tidak pernah ditimpa);
 - mendaftarkan semua key SSH yang ada di server sebagai key tim;
 - membuat key CrowdSec baca-saja bila CrowdSec terpasang;
-- menulis panduan ini ke `/etc/sentinel-guard/PANDUAN.md`, ditambah status server tersebut.
+- menulis panduan ini ke `/etc/sentinel-guard/PANDUAN.md` beserta status server tersebut, serta panduan ringkas AI agent ke `/etc/sentinel-guard/AGENT.md`.
 
 Ingin Sentinel juga memasang aturan auditd? Tambahkan `-audit-rules` (lihat bagian auditd di bawah).
 

@@ -76,6 +76,15 @@ func TestHistoryStoreReadOnlyAndPrune(t *testing.T) {
 		t.Fatalf("expected 1 ssh item, got %+v", sshOnly.Items)
 	}
 
+	// Wildcard '_' harus di-escape sebagai karakter literal pada RulePrefix.
+	literalUnderscore, err := ro.Recent(ctx, RecentFilter{Since: now.Add(-24 * time.Hour), RulePrefix: "ssh_"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(literalUnderscore.Items) != 0 {
+		t.Fatalf("expected 0 items for literal prefix ssh_, got %+v", literalUnderscore.Items)
+	}
+
 	// Verify summary counts rollup Suppressed accurately (1 alert + 19 suppressed = 20 hits)
 	var webHits int
 	for _, s := range all.Summary {

@@ -153,12 +153,23 @@ func (c *CrowdSec) get(ctx context.Context, path string, limit int64, out any) e
 	return nil
 }
 
-// scrub memastikan API key tidak pernah ikut di pesan error.
-func (c *CrowdSec) scrub(err error) error {
-	if err == nil || c.APIKey == "" || !strings.Contains(err.Error(), c.APIKey) {
+// scrub memastikan API key, password watcher, dan token tidak pernah ikut di pesan error.
+func (c *CrowdSec) scrub(err error, extraSecrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	changed := false
+	for _, sec := range append([]string{c.APIKey, c.watcherToken}, extraSecrets...) {
+		if sec != "" && strings.Contains(msg, sec) {
+			msg = strings.ReplaceAll(msg, sec, "***")
+			changed = true
+		}
+	}
+	if !changed {
 		return err
 	}
-	return errors.New(strings.ReplaceAll(err.Error(), c.APIKey, "***"))
+	return errors.New(msg)
 }
 
 func (c *CrowdSec) ignored(origin string) bool {
@@ -514,9 +525,9 @@ func (c *CrowdSec) fetchAlertsForDecisions(ctx context.Context, kept []keptCrowd
 			continue
 		}
 		seenIP[ip] = true
-		alerts, err := c.fetchAlertsByIP(ctx, ip, login, pass)
+		alerts, loginFailed, err := c.fetchAlertsByIP(ctx, ip, login, pass)
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || loginFailed {
 				return out
 			}
 			// Best-effort per IP: satu IP yang gagal (mis. payload sangat besar)
@@ -534,28 +545,28 @@ func (c *CrowdSec) fetchAlertsForDecisions(ctx context.Context, kept []keptCrowd
 	return out
 }
 
-func (c *CrowdSec) fetchAlertsByIP(ctx context.Context, ip, login, pass string) ([]crowdsecAlert, error) {
+func (c *CrowdSec) fetchAlertsByIP(ctx context.Context, ip, login, pass string) ([]crowdsecAlert, bool, error) {
 	if c.watcherToken == "" {
 		tok, err := c.watcherLogin(ctx, login, pass)
 		if err != nil {
-			return nil, err
+			return nil, true, err
 		}
 		c.watcherToken = tok
 	}
 	path := "/v1/alerts?" + url.Values{"ip": {ip}, "limit": {"5"}}.Encode()
 	var alerts []crowdsecAlert
-	status, err := c.getWithBearer(ctx, path, c.watcherToken, crowdsecAlertsLimit, &alerts)
+	status, err := c.getWithBearer(ctx, path, c.watcherToken, crowdsecAlertsLimit, &alerts, pass)
 	if status == http.StatusUnauthorized {
 		tok, lerr := c.watcherLogin(ctx, login, pass)
 		if lerr != nil {
 			c.watcherToken = ""
-			return nil, lerr
+			return nil, true, lerr
 		}
 		c.watcherToken = tok
 		alerts = nil
-		_, err = c.getWithBearer(ctx, path, c.watcherToken, crowdsecAlertsLimit, &alerts)
+		_, err = c.getWithBearer(ctx, path, c.watcherToken, crowdsecAlertsLimit, &alerts, pass)
 	}
-	return alerts, err
+	return alerts, false, err
 }
 
 func (c *CrowdSec) watcherLogin(ctx context.Context, login, pass string) (string, error) {
@@ -566,7 +577,7 @@ func (c *CrowdSec) watcherLogin(ctx context.Context, login, pass string) (string
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(c.LAPI, "/")+"/v1/watchers/login", bytes.NewReader(body))
 	if err != nil {
-		return "", c.scrub(err)
+		return "", c.scrub(err, pass)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -589,10 +600,10 @@ func (c *CrowdSec) watcherLogin(ctx context.Context, login, pass string) (string
 	return res.Token, nil
 }
 
-func (c *CrowdSec) getWithBearer(ctx context.Context, path, token string, limit int64, out any) (int, error) {
+func (c *CrowdSec) getWithBearer(ctx context.Context, path, token string, limit int64, out any, secrets ...string) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.LAPI, "/")+path, nil)
 	if err != nil {
-		return 0, c.scrub(err)
+		return 0, c.scrub(err, secrets...)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
@@ -607,7 +618,7 @@ func (c *CrowdSec) getWithBearer(ctx context.Context, path, token string, limit 
 		return resp.StatusCode, fmt.Errorf("crowdsec: alerts status %d", resp.StatusCode)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(out); err != nil {
-		return resp.StatusCode, fmt.Errorf("crowdsec: decode alerts: %w", c.scrub(err))
+		return resp.StatusCode, fmt.Errorf("crowdsec: decode alerts: %w", c.scrub(err, secrets...))
 	}
 	return resp.StatusCode, nil
 }
