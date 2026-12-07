@@ -135,7 +135,7 @@ var profiles = map[string]Profile{
 		Name:      "laravel",
 		Detect:    laravelArtisan,
 		WebUsers:  []string{"www-data"},
-		ExecAllow: []string{"*php* *artisan *", "*sh -c *artisan *", "stty -a", "*php* *vendor/bin/*"},
+		ExecAllow: []string{"*php* *artisan *", "*php*' 'artisan' *", "*sh -c *artisan *", "*sh -c *php*' 'artisan' *", "stty -a", "*php* *vendor/bin/*"},
 		Sensitive: []string{`^/_ignition/execute-solution`, `^/storage/framework/sessions/`, `^/storage/logs/`},
 		apps: func(h Host, cfg *Config) {
 			for _, artisan := range h.glob(laravelArtisan...) {

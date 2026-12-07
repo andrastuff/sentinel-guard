@@ -621,7 +621,7 @@ func (r *auditRun) evaluate(ev *auditEvent) (auditFinding, bool) {
 
 	switch {
 	case web:
-		if matchAny(r.c.Allow, Clean(rawCmd, maxLineBytes)) >= 0 {
+		if AllowedCmd(r.c.Allow, Clean(rawCmd, maxLineBytes)) {
 			return auditFinding{}, false
 		}
 		prog := ""

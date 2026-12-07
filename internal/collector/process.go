@@ -74,7 +74,7 @@ func (c *Process) Collect(ctx context.Context, state string, _ time.Time) ([]Obs
 			})
 			continue
 		}
-		if user, watched := uids[uid]; watched && matchAny(c.Allow, cmd) < 0 {
+		if user, watched := uids[uid]; watched && !AllowedCmd(c.Allow, cmd) {
 			short := cmd
 			if len(short) > 80 {
 				short = short[:80]
