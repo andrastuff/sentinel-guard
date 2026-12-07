@@ -16,8 +16,10 @@ import (
 	"time"
 
 	sentinelguard "github.com/andrastuff/sentinel-guard"
+	"github.com/andrastuff/sentinel-guard/internal/collector"
 	"github.com/andrastuff/sentinel-guard/internal/config"
 	"github.com/andrastuff/sentinel-guard/internal/setup"
+	"github.com/andrastuff/sentinel-guard/internal/spool"
 	"github.com/andrastuff/sentinel-guard/packaging"
 )
 
@@ -57,6 +59,19 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fail := func(err error) int { fmt.Fprintln(stderr, "install:", err); return 1 }
+
+	wasActive := serviceActive()
+	serviceHandled := false
+	if wasActive {
+		// Hentikan daemon sebelum memperbarui binary/panduan agar tidak memindai
+		// file yang sedang ditulis dan memicu alert self-monitoring palsu.
+		_ = systemctl("stop", setup.Service)
+		defer func() {
+			if !*noStart && !serviceHandled {
+				_ = systemctl("start", setup.Service)
+			}
+		}()
+	}
 
 	// 1. Program
 	if err := installBinary(); err != nil {
@@ -109,7 +124,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 		if changed, err := refreshEnv(*path, cfg); err != nil {
 			fmt.Fprintln(stdout, "Konfigurasi : format tidak diperbarui:", err)
 		} else if changed {
-			fmt.Fprintln(stdout, "Konfigurasi : penjelasan diperbarui ke versi ini; semua nilai tetap (salinan lama: .bak)")
+			fmt.Fprintln(stdout, "Konfigurasi : penjelasan diperbarui ke versi ini; semua nilai tetap")
 		}
 	}
 	if msg, err := writeRules(*path, cfg); err != nil {
@@ -133,10 +148,11 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, "Panduan AI  :", agentGuide)
 
-	// 4. Service
+	// 4. Service & sinkronisasi baseline file terkelola
 	if err := writeIfChanged(setup.UnitPath, packaging.SystemdUnit, 0644); err != nil {
 		return fail(err)
 	}
+	_ = syncManagedPersistenceBaseline(cfg, *path, guide, agentGuide)
 	if err := systemctl("daemon-reload"); err != nil {
 		return fail(err)
 	}
@@ -145,6 +161,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	}
 	state := "terpasang, belum dinyalakan (-no-start)"
 	if !*noStart {
+		serviceHandled = true
 		if err := systemctl("restart", setup.Service); err != nil {
 			return fail(err)
 		}
@@ -361,7 +378,7 @@ func refreshEnv(path string, cfg config.Config) (bool, error) {
 	if content == string(old) {
 		return false, nil
 	}
-	if err := setup.WriteFileAtomic(path, []byte(content), 0600, true); err != nil {
+	if err := setup.WriteFileAtomic(path, []byte(content), 0600, false); err != nil {
 		return false, err
 	}
 	if _, err := loadConfig(path); err != nil {
@@ -407,7 +424,7 @@ func writeRules(confPath string, cfg config.Config) (string, error) {
 	if exists && content == string(old) && moved == 0 {
 		return path + " (tidak berubah)", nil
 	}
-	if err := setup.WriteFileAtomic(path, []byte(content), 0600, exists); err != nil {
+	if err := setup.WriteFileAtomic(path, []byte(content), 0600, false); err != nil {
 		return "", err
 	}
 	if moved > 0 {
@@ -419,7 +436,7 @@ func writeRules(confPath string, cfg config.Config) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if err := setup.WriteFileAtomic(confPath, []byte(updated), 0600, true); err != nil {
+		if err := setup.WriteFileAtomic(confPath, []byte(updated), 0600, false); err != nil {
 			return "", err
 		}
 	}
@@ -436,4 +453,42 @@ func writeRules(confPath string, cfg config.Config) (string, error) {
 		return fmt.Sprintf("%s diperbarui; %d pengaturan SENTINEL_RULES dipindahkan ke sini", path, moved), nil
 	}
 	return path + " diperbarui ke versi ini (pilihan Anda tetap)", nil
+}
+
+// syncManagedPersistenceBaseline memperbarui baseline SHA-256 pada spool.db hanya
+// untuk file milik Sentinel sendiri yang dikelola oleh `sentinel install`,
+// sehingga upgrade binary/panduan tidak memicu alert CRITICAL palsu.
+func syncManagedPersistenceBaseline(cfg config.Config, confPath, guidePath, agentGuidePath string) error {
+	dbPath := filepath.Join(cfg.StateDir, "spool.db")
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	q, err := spool.Open(ctx, dbPath, cfg.Spool.MaxBytes, cfg.Spool.MaxAge)
+	if err != nil {
+		return err
+	}
+	defer q.Close()
+	raw, err := q.Cursor(ctx, "persistence")
+	if err != nil || raw == "" {
+		return err
+	}
+	rulesPath := filepath.Join(filepath.Dir(confPath), config.RulesName)
+	managed := []string{
+		setup.BinPath,
+		setup.UnitPath,
+		confPath,
+		confPath + ".bak",
+		rulesPath,
+		rulesPath + ".bak",
+		guidePath,
+		agentGuidePath,
+		config.LegacyPath,
+	}
+	updated, ok := collector.RefreshPersistenceBaseline(raw, managed)
+	if !ok {
+		return nil
+	}
+	return q.SetCursor(ctx, "persistence", updated)
 }

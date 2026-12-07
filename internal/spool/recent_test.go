@@ -134,4 +134,11 @@ func TestOpenReadOnlyConcurrentWithActiveWALWriter(t *testing.T) {
 	if len(rep.Items) != 1 || rep.Items[0].EventID != "live1" {
 		t.Fatalf("concurrent OpenReadOnly missed committed WAL item: %+v", rep.Items)
 	}
+	if err := writer.SetCursor(ctx, "persistence", `{"init":true,"files":{}}`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := writer.Cursor(ctx, "persistence")
+	if err != nil || got != `{"init":true,"files":{}}` {
+		t.Fatalf("SetCursor/Cursor mismatch: got=%q err=%v", got, err)
+	}
 }

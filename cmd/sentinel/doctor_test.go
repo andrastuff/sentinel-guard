@@ -12,6 +12,7 @@ import (
 
 	"github.com/andrastuff/sentinel-guard/internal/collector"
 	"github.com/andrastuff/sentinel-guard/internal/config"
+	"github.com/andrastuff/sentinel-guard/internal/event"
 	"github.com/andrastuff/sentinel-guard/internal/setup"
 	"github.com/andrastuff/sentinel-guard/internal/spool"
 )
@@ -139,5 +140,83 @@ func TestParseSinceAndUntilSpecificDates(t *testing.T) {
 	sRel, err := parseSinceTime("7d", now, wib)
 	if err != nil || !sRel.Equal(now.Add(-7*24*time.Hour)) {
 		t.Fatalf("7d since got %v err %v", sRel, err)
+	}
+}
+
+func TestSyncManagedPersistenceBaseline(t *testing.T) {
+	dir := t.TempDir()
+	etcDir := filepath.Join(dir, "etc")
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(etcDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	confPath := filepath.Join(etcDir, "sentinel.conf")
+	guidePath := filepath.Join(etcDir, "PANDUAN.md")
+	agentGuidePath := filepath.Join(etcDir, "AGENT.md")
+	knownPath := filepath.Join(etcDir, "known_keys.txt")
+	if err := os.WriteFile(confPath, []byte("SENTINEL_MODE=medium\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(guidePath, []byte("panduan v1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(knownPath, []byte(""), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := &collector.Persistence{
+		Watch:         []collector.WatchRule{{Glob: filepath.Join(etcDir, "*"), Severity: event.Critical}},
+		KnownKeysFile: knownPath,
+		Interval:      time.Minute,
+	}
+	_, initialState, err := p.Collect(context.Background(), "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(stateDir, "spool.db")
+	q, err := spool.Open(context.Background(), dbPath, 1024*1024, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.SetCursor(context.Background(), "persistence", initialState); err != nil {
+		t.Fatal(err)
+	}
+	q.Close()
+
+	// Simulasi upgrade mengubah PANDUAN.md dan menambahkan AGENT.md.
+	if err := os.WriteFile(guidePath, []byte("panduan v2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agentGuidePath, []byte("agent v2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var cfg config.Config
+	cfg.StateDir = stateDir
+	cfg.Spool.MaxBytes = 1024 * 1024
+	cfg.Spool.MaxAge = time.Hour
+	if err := syncManagedPersistenceBaseline(cfg, confPath, guidePath, agentGuidePath); err != nil {
+		t.Fatal(err)
+	}
+
+	q2, err := spool.Open(context.Background(), dbPath, cfg.Spool.MaxBytes, cfg.Spool.MaxAge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncedState, err := q2.Cursor(context.Background(), "persistence")
+	q2.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	obs, _, err := p.Collect(context.Background(), syncedState, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(obs) != 0 {
+		t.Fatalf("expected 0 alerts after syncManagedPersistenceBaseline, got %+v", obs)
 	}
 }

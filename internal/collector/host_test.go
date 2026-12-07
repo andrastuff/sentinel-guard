@@ -58,6 +58,50 @@ func TestPersistenceBaselineChangeIOCAndUnknownKey(t *testing.T) {
 	}
 }
 
+func TestRefreshPersistenceBaseline(t *testing.T) {
+	dir := t.TempDir()
+	managed := filepath.Join(dir, "PANDUAN.md")
+	other := filepath.Join(dir, "crontab")
+	known := filepath.Join(dir, "known_keys.txt")
+	writeFile(t, managed, "v1\n")
+	writeFile(t, other, "ok\n")
+	writeFile(t, known, "")
+	c := &Persistence{
+		Watch: []WatchRule{
+			{Glob: filepath.Join(dir, "*"), Severity: event.Critical},
+		},
+		KnownKeysFile: known, Interval: time.Minute,
+	}
+	_, state, err := c.Collect(context.Background(), "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulasi upgrade: file terkelola berubah + satu file baru + satu dihapus.
+	added := filepath.Join(dir, "AGENT.md")
+	writeFile(t, managed, "v2\n")
+	writeFile(t, added, "agent guide\n")
+	updated, ok := RefreshPersistenceBaseline(state, []string{managed, added, filepath.Join(dir, "stale.bak")})
+	if !ok {
+		t.Fatal("expected RefreshPersistenceBaseline to succeed")
+	}
+	obs, state2, err := c.Collect(context.Background(), updated, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(obs) != 0 {
+		t.Fatalf("upgraded managed files must not alert, got %+v", obs)
+	}
+	// File di luar daftar kelola tetap memicu alert bila dimodifikasi.
+	writeFile(t, other, "tampered\n")
+	obs, _, err = c.Collect(context.Background(), state2, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(obs) != 1 || obs[0].RuleID != "persistence.modified" || obs[0].Attributes["path"] != other {
+		t.Fatalf("expected modification of non-managed file to alert, got %+v", obs)
+	}
+}
+
 func TestProcessUnexpectedWebUser(t *testing.T) {
 	proc := t.TempDir()
 	passwd := filepath.Join(t.TempDir(), "passwd")

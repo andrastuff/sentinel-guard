@@ -160,6 +160,34 @@ func (c *Persistence) Collect(_ context.Context, raw string, _ time.Time) ([]Obs
 	return obs, string(out), nil
 }
 
+// RefreshPersistenceBaseline memperbarui baseline hash persistence hanya untuk
+// path yang diberikan (mis. saat `sentinel install` meng-upgrade binary/panduan).
+// File lain tidak disentuh agar perubahan di luar upgrade tetap terdeteksi.
+func RefreshPersistenceBaseline(raw string, paths []string) (string, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return "", false
+	}
+	var st persistState
+	if json.Unmarshal([]byte(raw), &st) != nil || !st.Init || st.Files == nil {
+		return "", false
+	}
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if fp, _, err := fingerprintFile(p, false); err == nil {
+			st.Files[p] = fp
+		} else if os.IsNotExist(err) {
+			delete(st.Files, p)
+		}
+	}
+	out, err := json.Marshal(st)
+	if err != nil {
+		return "", false
+	}
+	return string(out), true
+}
+
 func prefix(h string) string {
 	if len(h) >= 16 {
 		return h[:16]

@@ -204,6 +204,15 @@ func (q *Queue) Cursor(ctx context.Context, source string) (string, error) {
 	return value, err
 }
 
+// SetCursor memperbarui satu nilai cursor secara langsung.
+func (q *Queue) SetCursor(ctx context.Context, source, value string) error {
+	_, err := q.db.ExecContext(ctx,
+		"INSERT INTO cursors VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET value=excluded.value",
+		source, value,
+	)
+	return err
+}
+
 func (q *Queue) prune(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	if err := q.expire(ctx, tx, now); err != nil {
 		return err
