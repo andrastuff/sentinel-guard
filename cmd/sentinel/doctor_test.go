@@ -182,7 +182,7 @@ func TestSyncManagedPersistenceBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := q.SetCursor(context.Background(), "persistence", initialState); err != nil {
+	if err := q.SetCursor(context.Background(), "collector.persistence", initialState); err != nil {
 		t.Fatal(err)
 	}
 	q.Close()
@@ -206,7 +206,7 @@ func TestSyncManagedPersistenceBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	syncedState, err := q2.Cursor(context.Background(), "persistence")
+	syncedState, err := q2.Cursor(context.Background(), "collector.persistence")
 	q2.Close()
 	if err != nil {
 		t.Fatal(err)

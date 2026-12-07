@@ -470,7 +470,8 @@ func syncManagedPersistenceBaseline(cfg config.Config, confPath, guidePath, agen
 		return err
 	}
 	defer q.Close()
-	raw, err := q.Cursor(ctx, "persistence")
+	const cursorSource = "collector.persistence"
+	raw, err := q.Cursor(ctx, cursorSource)
 	if err != nil || raw == "" {
 		return err
 	}
@@ -490,5 +491,5 @@ func syncManagedPersistenceBaseline(cfg config.Config, confPath, guidePath, agen
 	if !ok {
 		return nil
 	}
-	return q.SetCursor(ctx, "persistence", updated)
+	return q.SetCursor(ctx, cursorSource, updated)
 }
