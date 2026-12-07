@@ -28,8 +28,10 @@ type Alert struct {
 	Title      string         `json:"title"`
 	OccurredAt time.Time      `json:"occurred_at"`
 	Attributes map[string]any `json:"attributes,omitempty"`
-	// Suppressed: jumlah kejadian serupa yang ditahan cooldown sebelum alert ini.
+	// Suppressed: jumlah kejadian serupa yang digabung ke pesan ini.
 	Suppressed int `json:"suppressed,omitempty"`
+	// Rollup: pesan ringkasan akhir jendela penggabungan ("masih berlangsung").
+	Rollup bool `json:"rollup,omitempty"`
 }
 
 type DigestLine struct {
@@ -72,7 +74,10 @@ func RenderDigest(host string, now time.Time) func([]spool.DigestRow) ([]byte, e
 	}
 }
 
-// FormatAlerts menggabungkan beberapa alert menjadi satu pesan.
+var marker = map[string]string{"critical": "🔴", "warn": "🟠", "info": "🔵"}
+
+// FormatAlerts menggabungkan beberapa alert menjadi satu pesan teks polos
+// yang sama untuk email dan Telegram.
 func FormatAlerts(alerts []Alert, loc *time.Location) (subject, body string) {
 	sort.SliceStable(alerts, func(i, j int) bool { return rank[alerts[i].Severity] > rank[alerts[j].Severity] })
 	host := alerts[0].Host
@@ -84,48 +89,79 @@ func FormatAlerts(alerts []Alert, loc *time.Location) (subject, body string) {
 	if len(alerts) == 1 {
 		subject = fmt.Sprintf("[Sentinel][%s] %s: %s", top, host, alerts[0].Title)
 	} else {
-		var parts []string
-		for _, s := range []string{"critical", "warn", "info"} {
-			if counts[s] > 0 {
-				parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
-			}
-		}
-		subject = fmt.Sprintf("[Sentinel][%s] %s: %d alert (%s)", top, host, len(alerts), strings.Join(parts, ", "))
+		subject = fmt.Sprintf("[Sentinel][%s] %s: %d alert (%s)", top, host, len(alerts), countText(counts))
 	}
 	if len([]rune(subject)) > 180 {
 		subject = string([]rune(subject)[:180]) + "…"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Host   : %s\nJumlah : %d alert\n", host, len(alerts))
+	if len(alerts) > 1 {
+		fmt.Fprintf(&b, "%s · %d alert (%s)\n", host, len(alerts), countText(counts))
+	}
 	for i, a := range alerts {
-		fmt.Fprintf(&b, "\n[%d] %s  %s\n    %s\n    Waktu: %s\n", i+1, strings.ToUpper(a.Severity), a.RuleID, a.Title,
-			a.OccurredAt.In(loc).Format("2006-01-02 15:04:05 MST"))
+		if len(alerts) > 1 {
+			fmt.Fprintf(&b, "\n[%d] ", i+1)
+		}
+		fmt.Fprintf(&b, "%s %s · %s · %s\n%s\n", marker[a.Severity], strings.ToUpper(a.Severity), host,
+			a.OccurredAt.In(loc).Format("2006-01-02 15:04:05 MST"), a.Title)
+		fmt.Fprintf(&b, "    aturan: %s\n", a.RuleID)
 		writeAttrs(&b, a.Attributes, "    ")
-		if a.Suppressed > 0 {
-			fmt.Fprintf(&b, "    (+%d kejadian serupa ditahan cooldown sejak alert sebelumnya)\n", a.Suppressed)
+		if a.Suppressed > 0 && !a.Rollup {
+			fmt.Fprintf(&b, "    (+%d kejadian serupa digabung)\n", a.Suppressed)
 		}
 	}
 	b.WriteString(footer)
 	return subject, b.String()
 }
 
-// FormatDigest memformat ringkasan harian.
+func countText(counts map[string]int) string {
+	var parts []string
+	for _, s := range []string{"critical", "warn", "info"} {
+		if counts[s] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// FormatDigest memformat ringkasan harian: semua kejadian sejak ringkasan
+// sebelumnya, dikelompokkan per severity (termasuk yang sudah dikirim).
 func FormatDigest(d Digest, loc *time.Location) (subject, body string) {
+	type line struct {
+		DigestLine
+		severity, title string
+	}
+	groups := map[string][]line{}
+	totals := map[string]int{}
 	var total int64
 	for _, l := range d.Lines {
+		var sample struct {
+			Severity string `json:"severity"`
+			Title    string `json:"title"`
+		}
+		_ = json.Unmarshal(l.Sample, &sample)
+		sev := sample.Severity
+		if rank[sev] == 0 && sev != "info" {
+			sev = "info"
+		}
+		groups[sev] = append(groups[sev], line{l, sev, sample.Title})
+		totals[sev] += int(l.Count)
 		total += l.Count
 	}
-	subject = fmt.Sprintf("[Sentinel][DIGEST] %s: %d kejadian info, %s", d.Host, total, d.At.In(loc).Format("2006-01-02"))
+	subject = fmt.Sprintf("[Sentinel][RINGKASAN] %s %s: %d kejadian (%s)", d.Host, d.At.In(loc).Format("2006-01-02"), total, countText(totals))
 	var b strings.Builder
-	fmt.Fprintf(&b, "Ringkasan kejadian berseverity info sejak digest sebelumnya.\nHost: %s\n\n", d.Host)
-	for _, l := range d.Lines {
-		fmt.Fprintf(&b, "- %-32s %6dx  (%s s/d %s)\n", l.RuleID, l.Count,
-			l.First.In(loc).Format("01-02 15:04"), l.Last.In(loc).Format("01-02 15:04"))
-		var sample struct {
-			Title string `json:"title"`
+	fmt.Fprintf(&b, "Ringkasan harian %s, semua kejadian sejak ringkasan sebelumnya.\n", d.Host)
+	for _, sev := range []string{"critical", "warn", "info"} {
+		if len(groups[sev]) == 0 {
+			continue
 		}
-		if len(l.Sample) > 0 && json.Unmarshal(l.Sample, &sample) == nil && sample.Title != "" {
-			fmt.Fprintf(&b, "    contoh terakhir: %s\n", sample.Title)
+		fmt.Fprintf(&b, "\n%s %s (%d)\n", marker[sev], strings.ToUpper(sev), totals[sev])
+		for _, l := range groups[sev] {
+			fmt.Fprintf(&b, "- %-28s %6dx  %s s/d %s\n", l.RuleID, l.Count,
+				l.First.In(loc).Format("01-02 15:04"), l.Last.In(loc).Format("01-02 15:04"))
+			if l.title != "" {
+				fmt.Fprintf(&b, "    terakhir: %s\n", l.title)
+			}
 		}
 	}
 	b.WriteString(footer)

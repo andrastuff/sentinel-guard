@@ -61,10 +61,7 @@ func Run(ctx context.Context, cfg config.Config, version string, logger *slog.Lo
 	if len(senders) == 0 && !cfg.Webhook.Enabled() {
 		logger.Warn("no notification sink and no webhook configured: detections are only stored locally")
 	}
-	engine := &rules.Engine{
-		Host: cfg.HostLabel, BootID: bootID, MinNotify: event.Severity(cfg.Notify.MinSeverity),
-		Cooldown: cfg.Notify.Cooldown, Overrides: cfg.Rules.Severity, Sinks: sinkNames,
-	}
+	engine := BuildEngine(cfg, bootID)
 	saved, err := queue.Cursor(ctx, rules.StateSource)
 	if err != nil {
 		return err
@@ -87,8 +84,9 @@ func Run(ctx context.Context, cfg config.Config, version string, logger *slog.Lo
 	}
 	for _, s := range senders {
 		s := s
-		start(func() { notify.Run(ctx, queue, s, time.Local, cfg.Notify.SendTimeout, logger) })
+		start(func() { notify.Run(ctx, queue, s, cfg.Location, cfg.Notify.SendTimeout, logger) })
 	}
+	start(func() { runRollups(ctx, queue, engine, &commitMu, logger) })
 	if cfg.Notify.DigestHour >= 0 {
 		start(func() { runDigest(ctx, queue, cfg, sinkNames, &commitMu, logger) })
 	}
@@ -150,8 +148,9 @@ func runDigest(ctx context.Context, q *spool.Queue, cfg config.Config, sinks []s
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		now := time.Now()
-		if now.Hour() == cfg.Notify.DigestHour {
+		now := time.Now().In(cfg.Location)
+		at := time.Date(now.Year(), now.Month(), now.Day(), cfg.Notify.DigestHour, cfg.Notify.DigestMinute, 0, 0, cfg.Location)
+		if !now.Before(at) && now.Sub(at) < time.Hour {
 			day := now.Format("2006-01-02")
 			mu.Lock()
 			last, _, err := q.Get(ctx, digestDaySource)
@@ -296,4 +295,28 @@ func enqueueHeartbeatWith(ctx context.Context, queue *spool.Queue, bootID, versi
 			"oldest_queued_seconds": age, "lost_events_total": status.Lost,
 		},
 	}, nil, now)
+}
+
+// runRollups mengirim ringkasan "masih berlangsung" untuk jendela
+// penggabungan yang berakhir.
+func runRollups(ctx context.Context, q *spool.Queue, engine *rules.Engine, mu *sync.Mutex, logger *slog.Logger) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		now := time.Now()
+		mu.Lock()
+		batch, err := engine.Tick(now)
+		if err == nil {
+			err = q.Commit(ctx, batch, now)
+		}
+		mu.Unlock()
+		if err != nil && ctx.Err() == nil {
+			logger.Warn("rollup failed", "error", err)
+		}
+	}
 }

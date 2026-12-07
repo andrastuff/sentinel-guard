@@ -58,7 +58,7 @@ Format: ID, tugas, bukti selesai. Urutan mengikuti ketergantungan.
 | ID | Tugas | Selesai bila |
 |---|---|---|
 | T1.1 | CI: build linux amd64/arm64, vet, lint, test -race | Pipeline hijau di commit kosong |
-| T1.2 | `internal/config`: file TOML, validasi, `sentinel check-config`, nilai default | Config salah ditolak dengan pesan jelas, uji tabel |
+| T1.2 | `internal/config`: satu file env + registri variabel, deteksi profil, `sentinel doctor`, nilai default | Config salah ditolak dengan pesan jelas, uji tabel |
 | T1.3 | `internal/spool` di **SQLite** (driver murni-Go `modernc.org/sqlite`, tanpa CGO, mode WAL): skema antrean + cursor collector dalam satu transaksi, ack, batas 256 MiB/72 jam, prioritas anomali, migrasi skema berversi | Uji pulih setelah kill di tengah tulis, disk penuh, batas usia, cursor dan event konsisten setelah crash. Build linux amd64/arm64 tetap statis |
 | T1.4 | `internal/sink/webhook`: batch, bearer token, TLS, retry backoff+jitter, perilaku 401/403/429/5xx, payload ditolak permanen | Uji dengan `fakesink`: dedup, retry, ack hanya setelah 2xx |
 | T1.5 | Collector heartbeat 30 detik (versi, status collector, umur antrean, jumlah hilang) | Terlihat di `fakesink` |
@@ -130,7 +130,7 @@ Kode + uji lulus (`-race`), `go vet`/lint bersih, dokumentasi diperbarui bila pe
 
 ## 8. Keputusan yang masih terbuka
 1. Hosting repo dan CI.
-2. ~~Format config: YAML atau TOML~~ **Diputuskan: TOML**. Token dimuat dari file terpisah.
+2. ~~Format config: YAML atau TOML~~ **Diputuskan: satu file env** (`sentinel.env`), dibuat oleh `sentinel init`. Rahasia boleh lewat `NAMA_FILE`.
 3. ~~SQLite atau spool berkas~~ **Diputuskan: SQLite** (murni-Go, WAL).
 4. Distro/versi Linux target dan server pilot.
 5. Nama modul Go final dan lisensi.

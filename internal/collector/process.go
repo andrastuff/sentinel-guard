@@ -28,6 +28,9 @@ type Process struct {
 	PasswdPath string
 	WatchUsers []string
 	Allow      []*regexp.Regexp
+	// Suspicious: nama program yang selalu critical bila dijalankan user web.
+	// Program lain di luar Allow dilaporkan sebagai warn.
+	Suspicious []string
 	TmpDirs    []string
 	Interval   time.Duration
 }
@@ -76,8 +79,12 @@ func (c *Process) Collect(ctx context.Context, state string, _ time.Time) ([]Obs
 			if len(short) > 80 {
 				short = short[:80]
 			}
+			sev := event.Warn
+			if IsSuspicious(c.Suspicious, exe, cmd) {
+				sev = event.Critical
+			}
 			obs = append(obs, Observation{
-				Type: "process", RuleID: "process.unexpected_user", Severity: event.Critical,
+				Type: "process", RuleID: "process.unexpected_user", Severity: sev,
 				Key:   "process.unexpected_user|" + user + "|" + exe + "|" + short,
 				Title: "Proses tak terduga milik " + user + ": " + RedactCmd(short),
 				Attributes: map[string]any{
@@ -192,4 +199,24 @@ func procCmdline(path string) string {
 		data = data[:4096]
 	}
 	return strings.TrimSpace(string(bytes.ReplaceAll(data, []byte{0}, []byte{' '})))
+}
+
+// IsSuspicious memeriksa exe dan argumen pertama baris perintah terhadap
+// daftar program mencurigakan (shell, alat jaringan, interpreter, recon).
+// Nama berversi dinormalkan: python3.11 -> python3 -> python, php8.2 -> php.
+func IsSuspicious(list []string, exe, cmdline string) bool {
+	want := map[string]bool{}
+	for _, s := range list {
+		want[strings.ToLower(s)] = true
+	}
+	cands := progNames(exe)
+	if f := strings.Fields(cmdline); len(f) > 0 {
+		cands = append(cands, progNames(f[0])...)
+	}
+	for _, n := range cands {
+		if want[n] {
+			return true
+		}
+	}
+	return false
 }

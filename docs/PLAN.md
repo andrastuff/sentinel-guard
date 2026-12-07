@@ -1,9 +1,9 @@
 # sentinel-guard: rencana produk
 
-Revisi 2026-12-07. Tahap 1 selesai di kode; sebagian tahap 2–3 dipercepat pasca-insiden nyata (collector ssh/persistence/process/listen/weblog/applog/vault, sink email/Telegram, dead-man). Belum diuji di host Linux sungguhan; semua angka adalah target awal.
+Revisi 2026-12-07 (0.2.0-dev). Tahap 1–3 selesai di kode: konfigurasi satu file env dengan deteksi otomatis, sumber ssh/persistence/process/listen/weblog/applog/auditd/crowdsec/vault, saluran Telegram/email/dead-man/webhook, rute per severity, penggabungan alert, ringkasan harian, mode senyap. Diuji dengan `scan-once` pada log insiden di host Ubuntu 22.04; belum berjalan sebagai service di host produksi. Angka beban adalah target.
 
 ## 1. Tujuan
-Agen host Linux yang ringan, deterministik, dan bisa berdiri sendiri sebagai monitor keamanan. Penerima webhook (mis. platform SOAR/AI untuk investigasi dan respons) bersifat opsional. Tanpa penerima, produk tetap mengirim alert ke webhook/email/Telegram.
+Agen host Linux yang ringan, deterministik, dan bisa berdiri sendiri sebagai monitor keamanan. Penerima webhook (mis. platform SOAR/AI untuk investigasi dan respons) bersifat opsional. Tanpa penerima, produk tetap merangkum dan mengirim alert ke Telegram/email.
 
 ## 2. Keputusan
 - **Go**, satu binary statis (`linux/amd64`, `linux/arm64`), service systemd.
@@ -15,9 +15,9 @@ Agen host Linux yang ringan, deterministik, dan bisa berdiri sendiri sebagai mon
 ```
 Host Linux
   sentinel (systemd)
-   |- collectors: heartbeat, CPU/RAM/disk (/proc), SSH (journald),
-   |              sudo/user baru, proses baru (snapshot), persistence (hash)
-   |- rules: threshold, allowlist, dedup, cooldown, rate-limit
+   |- sumber: ssh (auth.log), persistence (hash), proses (snapshot), port listen,
+   |          log web, log aplikasi, auditd (audit.log), CrowdSec (LAPI, baca-saja), vault
+   |- rules: severity, allowlist, rute per severity, cooldown + rollup, mode senyap
    |- spool: antrean di disk, hapus setelah ACK
    |- sinks: webhook generik (penerima apa pun yang memenuhi kontrak event v1), email, Telegram
    '- guard: self-protection, audit lokal, pause flag
@@ -49,11 +49,11 @@ Pengetatan opsional (backlog, bukan MVP): subcommand `sentinel act` dengan allow
 | 0 | Kerangka repo, schema v1 | `go build` lulus (ini) |
 | 1 | Config, spool, sink webhook, heartbeat, unit systemd | Event tiba di penerima, dedup, retry, pulih setelah restart |
 | 2 | Collector CPU/RAM/disk, SSH, persistence, proses baru | Uji beban terkontrol di 1 host pilot, false positive terukur |
-| 3 | Sink email/Telegram, mode observe | Alert sampai tanpa penerima |
+| 3 | Sink email/Telegram, rute, rollup, ringkasan, mode senyap, auditd, CrowdSec, `init`/`doctor`/`keys` | Alert sampai tanpa penerima; satu hari log insiden menjadi ±165 pesan |
 | 4 | Self-protection, network collector, audit lokal, pause flag | Mematikan agen memicu event, koneksi keluar baru terdeteksi, flag pause terlihat di heartbeat |
 | 5 | Rilis bertanda tangan, upgrade/rollback, rollout host | Tiap host punya identitas sendiri |
 
 Target (belum diuji): idle <1% CPU, RSS <50 MiB, event tiba <10 detik pada link sehat.
 
 ## 7. Belum diputuskan
-Versi Ubuntu/distro tiap server, server pilot, lisensi, nama modul Go final. Penyimpanan spool: SQLite (driver murni-Go, diputuskan).
+Lisensi. Sumber journald (host tanpa rsyslog). Collector CPU/RAM/disk. Penyimpanan spool: SQLite (driver murni-Go, diputuskan).

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -17,123 +18,230 @@ import (
 	"github.com/andrastuff/sentinel-guard/internal/alert"
 	"github.com/andrastuff/sentinel-guard/internal/collector"
 	"github.com/andrastuff/sentinel-guard/internal/config"
+	"github.com/andrastuff/sentinel-guard/internal/event"
 )
 
-const version = "0.1.0-dev"
+const version = "0.2.0-dev"
 
-const usage = `usage:
+const usage = `Sentinel Guard ` + version + ` — agen keamanan host Linux
+
+Pemasangan:
+  sentinel init        [-config path] [-force] [-crowdsec=false] [-audit-rules]
+                       deteksi host, tulis sentinel.env + known_keys.txt
+  sentinel keys        [-config path]                 daftar key SSH di host (dikenal/belum)
+  sentinel keys        [-config path] trust <fingerprint>...|all
+  sentinel doctor      [-config path]                 periksa konfigurasi dan koneksi
+  sentinel test-notify [-config path]                 kirim pesan uji ke semua saluran
+
+Operasional:
+  sentinel run         [-config path]                 jalankan agen (dipakai systemd)
+  sentinel silence     [-config path] 30m [alasan]    mode senyap (mis. saat deploy): hanya critical dikirim
+  sentinel silence     [-config path] off|status
+  sentinel scan-once   [-config path] [-from-start] [-only a,b] [-summary]
+                       satu putaran sumber, cetak temuan (tanpa kirim/simpan)
   sentinel version
-  sentinel check-config [-config path]   validasi config, .env, dan collector
-  sentinel run          [-config path]   jalankan agen (systemd)
-  sentinel scan-once    [-config path] [-from-start] [-only name,name]
-                                          satu putaran collector, cetak temuan, tanpa kirim/simpan
-  sentinel test-notify  [-config path]   kirim pesan uji ke semua sink (email/Telegram/dead-man)`
+
+Bawaan -config: ` + config.DefaultPath
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 1 && args[0] == "version" {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	cmd, rest := args[0], args[1:]
+	switch cmd {
+	case "version", "-version", "--version":
 		fmt.Fprintln(stdout, "sentinel", version)
 		return 0
-	}
-	if len(args) > 0 {
-		switch args[0] {
-		case "check-config", "run", "scan-once", "test-notify":
-			return runConfigured(args[0], args[1:], stdout, stderr)
-		}
+	case "help", "-h", "--help":
+		fmt.Fprintln(stdout, usage)
+		return 0
+	case "init":
+		return cmdInit(rest, stdout, stderr)
+	case "keys":
+		return cmdKeys(rest, stdout, stderr)
+	case "doctor", "check-config":
+		return withConfig("doctor", rest, stdout, stderr, func(cfg config.Config, _ *flag.FlagSet) int { return doctor(cfg, stdout) })
+	case "test-notify":
+		return withConfig(cmd, rest, stdout, stderr, func(cfg config.Config, _ *flag.FlagSet) int { return testNotify(cfg, stdout, stderr) })
+	case "silence":
+		return withConfig(cmd, rest, stdout, stderr, func(cfg config.Config, fs *flag.FlagSet) int { return silence(cfg, fs.Args(), stdout, stderr) })
+	case "scan-once":
+		return cmdScanOnce(rest, stdout, stderr)
+	case "run":
+		return withConfig(cmd, rest, stdout, stderr, func(cfg config.Config, _ *flag.FlagSet) int {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			logger := slog.New(slog.NewJSONHandler(stderr, nil))
+			for _, w := range cfg.Warnings {
+				logger.Warn("configuration", "warning", w)
+			}
+			if err := agent.Run(ctx, cfg, version, logger); err != nil {
+				logger.Error("agent stopped", "error", err)
+				return 1
+			}
+			return 0
+		})
 	}
 	fmt.Fprintln(stderr, usage)
 	return 2
 }
 
-func runConfigured(command string, args []string, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	path := flags.String("config", config.DefaultPath, "TOML configuration file")
-	fromStart := flags.Bool("from-start", false, "scan-once: baca log dari awal file (bukan dari akhir)")
-	only := flags.String("only", "", "scan-once: hanya collector ini (dipisah koma)")
-	if err := flags.Parse(args); err != nil {
+// withConfig mengurai -config lalu memuat konfigurasi.
+func withConfig(name string, args []string, stdout, stderr io.Writer, fn func(config.Config, *flag.FlagSet) int) int {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	path := fs.String("config", config.DefaultPath, "file sentinel.env")
+	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
 		return 2
 	}
-	if flags.NArg() != 0 {
-		fmt.Fprintf(stderr, "%s: unexpected positional arguments\n", command)
+	if name != "silence" && fs.NArg() != 0 {
+		fmt.Fprintf(stderr, "%s: argumen tidak dikenal: %s\n", name, strings.Join(fs.Args(), " "))
 		return 2
 	}
-	cfg, err := config.Load(*path)
-	if err == nil && command == "check-config" && cfg.Webhook.Enabled() {
-		_, err = cfg.Webhook.ReadBearerToken()
-	}
+	cfg, err := loadConfig(*path)
 	if err != nil {
-		fmt.Fprintln(stderr, command+":", err)
+		fmt.Fprintln(stderr, name+":", err)
 		return 1
 	}
-	switch command {
-	case "check-config":
-		return checkConfig(cfg, stdout, stderr)
-	case "scan-once":
-		return scanOnce(cfg, *fromStart, *only, stdout, stderr)
-	case "test-notify":
-		return testNotify(cfg, stdout, stderr)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	logger := slog.New(slog.NewJSONHandler(stderr, nil))
-	if err := agent.Run(ctx, cfg, version, logger); err != nil {
-		logger.Error("agent stopped", "error", err)
-		return 1
-	}
-	return 0
+	return fn(cfg, fs)
 }
 
-func checkConfig(cfg config.Config, stdout, stderr io.Writer) int {
+func loadConfig(path string) (config.Config, error) {
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return config.Config{}, fmt.Errorf("%s belum ada: jalankan \"sentinel init\" dulu", path)
+	}
+	return config.Load(path)
+}
+
+func doctor(cfg config.Config, stdout io.Writer) int {
+	code := 0
 	collectors, err := agent.BuildCollectors(cfg)
 	if err != nil {
-		fmt.Fprintln(stderr, "check-config:", err)
+		fmt.Fprintln(stdout, "GAGAL:", err)
 		return 1
 	}
-	senders, err := agent.BuildSenders(cfg)
-	if err != nil {
-		fmt.Fprintln(stderr, "check-config:", err)
+	if _, err := agent.BuildSenders(cfg); err != nil {
+		fmt.Fprintln(stdout, "GAGAL:", err)
 		return 1
 	}
 	deadman, err := cfg.Env.DeadmanURL()
 	if err != nil {
-		fmt.Fprintln(stderr, "check-config:", err)
+		fmt.Fprintln(stdout, "GAGAL:", err)
 		return 1
 	}
-	var names, sinks []string
+	var names []string
 	for _, c := range collectors {
 		names = append(names, fmt.Sprintf("%s(%s)", c.Name(), c.Every()))
 	}
-	for _, s := range senders {
-		sinks = append(sinks, s.Name())
+	row := func(k, v string) { fmt.Fprintf(stdout, "  %-13s: %s\n", k, v) }
+	fmt.Fprintln(stdout, "Konfigurasi valid:", cfg.Path)
+	row("host", fmt.Sprintf("%s  (zona waktu %s)", cfg.HostLabel, cfg.Location))
+	row("profil", strings.Join(cfg.Profiles, ","))
+	row("sumber", orNone(names))
+	row("user web", orNone(cfg.Collectors.Process.WatchUsers))
+	row("saluran", orNone(cfg.Notify.Channels))
+	for _, sev := range []string{"critical", "warn", "info"} {
+		r := cfg.Notify.Routes[sev]
+		dest := append([]string{}, r.Channels...)
+		if r.Digest || len(dest) == 0 {
+			dest = append(dest, "ringkasan harian")
+		}
+		row("  "+sev, strings.Join(dest, ", "))
 	}
-	known, _ := collector.LoadKnownKeys(cfg.Collectors.SSH.KnownKeysFile)
-	fmt.Fprintln(stdout, "configuration valid")
-	fmt.Fprintf(stdout, "  host_label : %s\n  collectors : %s\n  sinks      : %s\n  dead-man   : %v\n  webhook    : %v\n  known keys : %d\n  notify     : >= %s segera, cooldown %s, digest jam %d\n",
-		cfg.HostLabel, strings.Join(names, " "), orNone(sinks), deadman != "", cfg.Webhook.Enabled(), len(known),
-		cfg.Notify.MinSeverity, cfg.Notify.Cooldown, cfg.Notify.DigestHour)
-	if len(known) == 0 && cfg.Collectors.SSH.Enabled {
-		fmt.Fprintln(stdout, "  PERINGATAN : known_keys_file kosong/tidak ada, login dengan key asing TIDAK akan ditandai critical")
+	digest := "mati"
+	if cfg.Notify.DigestHour >= 0 {
+		digest = fmt.Sprintf("%02d:%02d", cfg.Notify.DigestHour, cfg.Notify.DigestMinute)
 	}
-	return 0
+	row("ringkasan", fmt.Sprintf("%s, gabung alert serupa %s, warn ditahan %s", digest, cfg.Notify.Cooldown, cfg.Notify.WarnDelay))
+	if deadman == "" {
+		row("dead-man", "MATI (disarankan: isi DEADMAN_URL agar ada yang memberi tahu bila agen dimatikan)")
+	} else {
+		row("dead-man", "aktif")
+	}
+	row("webhook", fmt.Sprint(cfg.Webhook.Enabled()))
+	if len(cfg.Notify.Channels) == 0 {
+		fmt.Fprintln(stdout, "  PERINGATAN   : belum ada saluran: isi TELEGRAM_* atau SMTP_*; temuan hanya tercatat lokal")
+	}
+
+	if cfg.Collectors.SSH.Enabled || cfg.Collectors.Persistence.Enabled {
+		known, _ := collector.LoadKnownKeys(cfg.Collectors.SSH.KnownKeysFile)
+		unknown := 0
+		for _, k := range hostKeys(cfg) {
+			if !k.Known {
+				unknown++
+			}
+		}
+		msg := fmt.Sprintf("%d terdaftar (%s)", len(known), cfg.Collectors.SSH.KnownKeysFile)
+		if unknown > 0 {
+			msg += fmt.Sprintf(", %d key di host BELUM terdaftar: periksa dengan \"sentinel keys\"", unknown)
+		}
+		if len(known) == 0 {
+			msg += " — deteksi key asing NONAKTIF"
+		}
+		row("key SSH tim", msg)
+	}
+	if cfg.Collectors.Audit.Enabled {
+		if f, err := os.Open(cfg.Collectors.Audit.Log); err != nil {
+			row("auditd", "GAGAL membaca "+cfg.Collectors.Audit.Log+": "+err.Error())
+			code = 1
+		} else {
+			f.Close()
+			row("auditd", "log terbaca")
+		}
+	}
+	if cfg.Collectors.CrowdSec.Enabled {
+		if err := checkCrowdSec(cfg.Collectors.CrowdSec); err != nil {
+			row("crowdsec", "GAGAL: "+err.Error())
+			code = 1
+		} else {
+			row("crowdsec", "terhubung ke "+cfg.Collectors.CrowdSec.LAPI)
+		}
+	}
+	if s, ok := agent.SilenceReader(cfg.StateDir)(time.Now()); ok {
+		row("mode senyap", fmt.Sprintf("AKTIF sampai %s (%s)", s.Until.In(cfg.Location).Format("15:04"), s.Reason))
+	}
+	for _, w := range cfg.Warnings {
+		fmt.Fprintln(stdout, "  PERINGATAN   :", w)
+	}
+	return code
 }
 
 func orNone(s []string) string {
 	if len(s) == 0 {
-		return "(tidak ada — hanya tercatat lokal)"
+		return "(tidak ada)"
 	}
 	return strings.Join(s, ", ")
 }
 
-// scanOnce menjalankan tiap collector satu kali dengan state kosong dan
-// mencetak observasi sebagai JSON per baris. Tidak menulis state/spool.
-func scanOnce(cfg config.Config, fromStart bool, only string, stdout, stderr io.Writer) int {
+func cmdScanOnce(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("scan-once", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	path := fs.String("config", config.DefaultPath, "file sentinel.env")
+	fromStart := fs.Bool("from-start", false, "baca log dari awal file (uji aturan pada log lama)")
+	only := fs.String("only", "", "hanya sumber ini (dipisah koma)")
+	summary := fs.Bool("summary", false, "ringkas: berapa pesan yang akan dikirim, bukan JSON per temuan")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	cfg, err := loadConfig(*path)
+	if err != nil {
+		fmt.Fprintln(stderr, "scan-once:", err)
+		return 1
+	}
+	return scanOnce(cfg, *fromStart, *only, *summary, stdout, stderr)
+}
+
+// scanOnce menjalankan tiap sumber satu kali dengan state kosong dan mencetak
+// observasi sebagai JSON per baris (atau ringkasan). Tidak menulis state/spool.
+func scanOnce(cfg config.Config, fromStart bool, only string, summary bool, stdout, stderr io.Writer) int {
 	collectors, err := agent.BuildCollectors(cfg)
 	if err != nil {
 		fmt.Fprintln(stderr, "scan-once:", err)
@@ -148,6 +256,7 @@ func scanOnce(cfg config.Config, fromStart bool, only string, stdout, stderr io.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	enc := json.NewEncoder(stdout)
+	var all []collector.Observation
 	total, failed := 0, 0
 	for _, c := range collectors {
 		if len(want) > 0 && !want[c.Name()] {
@@ -156,25 +265,81 @@ func scanOnce(cfg config.Config, fromStart bool, only string, stdout, stderr io.
 		state := ""
 		if fs, ok := c.(collector.FromStart); ok && fromStart {
 			state = fs.FromStartState()
+		} else if c.Name() == "crowdsec" {
+			continue // stream CrowdSec bersifat stateful di LAPI: jangan digeser oleh uji
 		}
 		obs, _, err := c.Collect(ctx, state, time.Now())
 		if err != nil {
 			failed++
-			fmt.Fprintf(stderr, "scan-once: collector %s: %v\n", c.Name(), err)
+			fmt.Fprintf(stderr, "scan-once: sumber %s: %v\n", c.Name(), err)
 		}
 		for _, o := range obs {
 			total++
+			if summary {
+				all = append(all, o)
+				continue
+			}
 			_ = enc.Encode(map[string]any{
 				"collector": c.Name(), "rule_id": o.RuleID, "severity": o.Severity,
 				"title": collector.Clean(o.Title, 200), "attributes": o.Attributes,
 			})
 		}
 	}
-	fmt.Fprintf(stderr, "scan-once: %d temuan, %d collector error\n", total, failed)
+	if summary {
+		printSummary(cfg, all, stdout)
+	}
+	fmt.Fprintf(stderr, "scan-once: %d temuan, %d sumber error\n", total, failed)
 	if failed > 0 {
 		return 1
 	}
 	return 0
+}
+
+// printSummary memperkirakan pesan yang dikirim bila semua temuan terjadi
+// dalam satu jendela penggabungan, memakai mesin aturan yang sama dengan agen.
+func printSummary(cfg config.Config, obs []collector.Observation, stdout io.Writer) {
+	engine := agent.BuildEngine(cfg, "scan-once")
+	engine.Silenced = nil
+	// Hitung pesan, bukan salinan per saluran. Tanpa saluran terkonfigurasi,
+	// critical dan warn tetap dihitung seolah ada satu saluran.
+	for _, sev := range []event.Severity{event.Critical, event.Warn, event.Info} {
+		r := engine.Routes[sev]
+		switch {
+		case len(r.Channels) > 0:
+			r.Channels = r.Channels[:1]
+		case sev != event.Info:
+			r.Channels = []string{"(saluran)"}
+		}
+		engine.Routes[sev] = r
+	}
+	now := time.Now()
+	first, _ := engine.Decide(obs, now)
+	rollup, _ := engine.Tick(now.Add(cfg.Notify.Cooldown + time.Second))
+	perRule := map[string][2]int{}
+	for _, o := range obs {
+		v := perRule[o.RuleID]
+		v[0]++
+		perRule[o.RuleID] = v
+	}
+	for _, m := range append(first.Outbox, rollup.Outbox...) {
+		var env alert.Envelope
+		if json.Unmarshal(m.Body, &env) == nil && env.Alert != nil {
+			v := perRule[env.Alert.RuleID]
+			v[1]++
+			perRule[env.Alert.RuleID] = v
+		}
+	}
+	rulesSorted := make([]string, 0, len(perRule))
+	for r := range perRule {
+		rulesSorted = append(rulesSorted, r)
+	}
+	sort.Strings(rulesSorted)
+	fmt.Fprintf(stdout, "%d temuan menjadi %d alert segera + %d ringkasan \"masih berlangsung\" (per saluran).\n",
+		len(obs), len(first.Outbox), len(rollup.Outbox))
+	fmt.Fprintf(stdout, "Dengan penggabungan per pesan, pengiriman nyata lebih sedikit lagi.\n\n%-30s %8s %8s\n", "aturan", "temuan", "alert")
+	for _, r := range rulesSorted {
+		fmt.Fprintf(stdout, "%-30s %8d %8d\n", r, perRule[r][0], perRule[r][1])
+	}
 }
 
 func testNotify(cfg config.Config, stdout, stderr io.Writer) int {
@@ -186,9 +351,9 @@ func testNotify(cfg config.Config, stdout, stderr io.Writer) int {
 	a := alert.Alert{
 		Host: cfg.HostLabel, RuleID: "agent.test", Type: "agent", Severity: "info",
 		Title: "Pesan uji Sentinel Guard dari " + cfg.HostLabel, OccurredAt: time.Now(),
-		Attributes: map[string]any{"note": "Jika pesan ini sampai, sink sudah benar."},
+		Attributes: map[string]any{"catatan": "Jika pesan ini sampai, saluran sudah benar."},
 	}
-	subject, body := alert.FormatAlerts([]alert.Alert{a}, time.Local)
+	subject, body := alert.FormatAlerts([]alert.Alert{a}, cfg.Location)
 	code := 0
 	for _, s := range senders {
 		ctx, cancel := context.WithTimeout(context.Background(), cfg.Notify.SendTimeout)
@@ -202,9 +367,8 @@ func testNotify(cfg config.Config, stdout, stderr io.Writer) int {
 		}
 	}
 	if url, err := cfg.Env.DeadmanURL(); err == nil && url != "" {
-		dm := agentDeadman(url)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		err := dm.Ping(ctx, true, "test-notify")
+		err := agentDeadman(url).Ping(ctx, true, "test-notify")
 		cancel()
 		if err != nil {
 			code = 1
@@ -214,8 +378,46 @@ func testNotify(cfg config.Config, stdout, stderr io.Writer) int {
 		}
 	}
 	if len(senders) == 0 {
-		fmt.Fprintln(stdout, "tidak ada sink aktif: isi SMTP_* / TELEGRAM_* di file .env")
+		fmt.Fprintln(stdout, "tidak ada saluran aktif: isi TELEGRAM_* atau SMTP_* di", cfg.Path)
 		return 1
 	}
 	return code
+}
+
+func silence(cfg config.Config, args []string, stdout, stderr io.Writer) int {
+	read := agent.SilenceReader(cfg.StateDir)
+	if len(args) == 0 || args[0] == "status" {
+		if s, ok := read(time.Now()); ok {
+			fmt.Fprintf(stdout, "mode senyap AKTIF sampai %s (%s)\n", s.Until.In(cfg.Location).Format("2006-01-02 15:04"), s.Reason)
+		} else {
+			fmt.Fprintln(stdout, "mode senyap tidak aktif")
+		}
+		return 0
+	}
+	if args[0] == "off" {
+		if err := agent.ClearSilence(cfg.StateDir); err != nil {
+			fmt.Fprintln(stderr, "silence:", err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "mode senyap dimatikan")
+		return 0
+	}
+	d, err := time.ParseDuration(args[0])
+	if err != nil || d <= 0 || d > 24*time.Hour {
+		fmt.Fprintln(stderr, "silence: durasi harus antara 1m dan 24h, mis. 30m")
+		return 2
+	}
+	reason := strings.TrimSpace(strings.Join(args[1:], " "))
+	if reason == "" {
+		reason = "tanpa alasan"
+	}
+	reason = collector.Clean(reason, 80)
+	until := time.Now().Add(d)
+	if err := agent.SetSilence(cfg.StateDir, until, reason); err != nil {
+		fmt.Fprintln(stderr, "silence:", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "mode senyap aktif sampai %s (%s). Alert critical tetap dikirim; lainnya masuk ringkasan harian.\n",
+		until.In(cfg.Location).Format("15:04"), reason)
+	return 0
 }

@@ -1,11 +1,14 @@
 // Package rules memutuskan nasib observasi collector: severity akhir
-// (override per rule), cooldown/dedup, notifikasi segera atau digest harian.
+// (override per rule), rute ke saluran, penggabungan (cooldown + ringkasan
+// berkala), mode senyap, dan pencatatan ke ringkasan harian.
 package rules
 
 import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -15,31 +18,55 @@ import (
 	"github.com/andrastuff/sentinel-guard/internal/spool"
 )
 
-// StateSource adalah kunci cursor tempat state cooldown disimpan.
+// StateSource adalah kunci cursor tempat state penggabungan disimpan.
 const StateSource = "rules.cooldown"
 
-const maxCooldownKeys = 5000
+const (
+	maxCooldownKeys = 5000
+	maxTrackedIPs   = 20
+)
 
 var rank = map[event.Severity]int{event.Info: 0, event.Warn: 1, event.Critical: 2}
+
+// Route menentukan saluran untuk satu severity. Digest = hanya masuk ringkasan.
+type Route struct {
+	Channels []string
+	Digest   bool
+}
+
+// Silence adalah mode senyap aktif (mis. saat deploy).
+type Silence struct {
+	Until  time.Time `json:"until"`
+	Reason string    `json:"reason"`
+}
 
 type Engine struct {
 	Host      string
 	BootID    string
-	MinNotify event.Severity
+	Routes    map[event.Severity]Route
+	WarnDelay time.Duration
 	Cooldown  time.Duration
 	Overrides map[string]string
-	Sinks     []string
+	// Silenced mengembalikan mode senyap yang sedang aktif, bila ada.
+	Silenced func(now time.Time) (Silence, bool)
 
 	mu    sync.Mutex
 	state map[string]*cool
 }
 
+// cool adalah satu jendela penggabungan untuk satu kunci dedup.
 type cool struct {
-	Until      time.Time `json:"u"`
-	Suppressed int       `json:"s"`
+	Until      time.Time      `json:"u"`
+	Suppressed int            `json:"s"`
+	RuleID     string         `json:"r,omitempty"`
+	Severity   string         `json:"v,omitempty"`
+	Title      string         `json:"t,omitempty"`
+	First      time.Time      `json:"f,omitempty"`
+	Last       time.Time      `json:"l,omitempty"`
+	IPs        map[string]int `json:"i,omitempty"`
 }
 
-// Load memulihkan state cooldown dari cursor tersimpan.
+// Load memulihkan state penggabungan dari cursor tersimpan.
 func (e *Engine) Load(raw string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -50,12 +77,16 @@ func (e *Engine) Load(raw string) {
 }
 
 // Decide mengubah observasi menjadi batch spool (tanpa cursor collector).
-// Cursor state cooldown ikut dikembalikan agar disimpan atomik.
+// State penggabungan ikut dikembalikan sebagai cursor agar disimpan atomik.
 func (e *Engine) Decide(obs []collector.Observation, now time.Time) (spool.Batch, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.state == nil {
 		e.state = map[string]*cool{}
+	}
+	silence, silenced := Silence{}, false
+	if e.Silenced != nil {
+		silence, silenced = e.Silenced(now)
 	}
 	var b spool.Batch
 	for _, o := range obs {
@@ -90,10 +121,19 @@ func (e *Engine) Decide(obs []collector.Observation, now time.Time) (spool.Batch
 			Host: e.Host, EventID: id, RuleID: o.RuleID, Type: o.Type, Severity: string(sev),
 			Title: title, OccurredAt: now, Attributes: attrs,
 		}
-		if rank[sev] < rank[e.MinNotify] {
-			sample, _ := json.Marshal(a)
-			b.Digest = append(b.Digest, spool.DigestEntry{RuleID: o.RuleID, Sample: sample})
+		// Semua kejadian dihitung di ringkasan harian, termasuk yang sudah dikirim.
+		sample, _ := json.Marshal(a)
+		b.Digest = append(b.Digest, spool.DigestEntry{RuleID: o.RuleID, Sample: sample})
+
+		route := e.Routes[sev]
+		if silenced && sev != event.Critical {
+			continue // mode senyap: hanya ringkasan harian
+		}
+		if len(route.Channels) == 0 {
 			continue
+		}
+		if silenced {
+			a.Attributes = withValue(attrs, "mode_senyap", silence.Reason)
 		}
 		key := o.Key
 		if key == "" {
@@ -101,36 +141,106 @@ func (e *Engine) Decide(obs []collector.Observation, now time.Time) (spool.Batch
 		}
 		if c := e.state[key]; c != nil && now.Before(c.Until) {
 			c.Suppressed++
+			c.Last, c.Title, c.Severity = now, title, string(maxSeverity(event.Severity(c.Severity), sev))
+			trackIP(c, attrs)
 			continue
-		} else if c != nil {
-			a.Suppressed = c.Suppressed
 		}
-		e.state[key] = &cool{Until: now.Add(e.Cooldown)}
-		body, err := json.Marshal(alert.Envelope{Kind: "alert", Alert: &a})
+		e.state[key] = &cool{Until: now.Add(e.Cooldown), RuleID: o.RuleID, Severity: string(sev), Title: title, First: now, Last: now}
+		msgs, err := e.messages(a, route, now)
 		if err != nil {
 			return spool.Batch{}, err
 		}
-		if len(body) > spool.MaxMessageBytes {
-			a.Attributes = map[string]any{"note": "atribut dipotong karena terlalu besar"}
-			if body, err = json.Marshal(alert.Envelope{Kind: "alert", Alert: &a}); err != nil {
-				return spool.Batch{}, err
-			}
-		}
-		for _, sink := range e.Sinks {
-			b.Outbox = append(b.Outbox, spool.Message{Sink: sink, Body: body})
-		}
+		b.Outbox = append(b.Outbox, msgs...)
 	}
 	e.prune(now)
-	raw, err := json.Marshal(e.state)
-	if err != nil {
-		return spool.Batch{}, err
-	}
-	b.Cursors = append(b.Cursors, spool.Cursor{Source: StateSource, Value: string(raw)})
-	return b, nil
+	return b, e.appendState(&b)
 }
 
-// prune membuang entri kedaluwarsa. Entri dengan kejadian tertahan disimpan
-// sampai 24 jam agar jumlahnya bisa dilaporkan pada alert berikutnya.
+// Tick mengirim ringkasan untuk jendela penggabungan yang berakhir dengan
+// kejadian tertahan: "masih berlangsung: +N kejadian, IP teratas ...".
+// Aktivitas yang terus berlanjut menghasilkan paling banyak satu pesan per
+// kunci per SENTINEL_COOLDOWN.
+func (e *Engine) Tick(now time.Time) (spool.Batch, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var b spool.Batch
+	keys := make([]string, 0, len(e.state))
+	for k := range e.state {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		c := e.state[key]
+		if now.Before(c.Until) || c.Suppressed == 0 {
+			continue
+		}
+		sev := event.Severity(c.Severity)
+		route := e.Routes[sev]
+		attrs := map[string]any{
+			"kejadian_tertahan": c.Suppressed,
+			"sejak":             c.First.UTC().Format(time.RFC3339),
+			"terakhir":          c.Last.UTC().Format(time.RFC3339),
+		}
+		if len(c.IPs) > 0 {
+			attrs["ip_teratas"] = topIPs(c.IPs, 5)
+		}
+		id, err := randomID()
+		if err != nil {
+			return spool.Batch{}, err
+		}
+		a := alert.Alert{
+			Host: e.Host, EventID: id, RuleID: c.RuleID, Type: "rollup", Severity: c.Severity,
+			Title:      collector.Clean(fmt.Sprintf("Masih berlangsung (+%d): %s", c.Suppressed, c.Title), 200),
+			OccurredAt: now, Attributes: attrs, Suppressed: c.Suppressed, Rollup: true,
+		}
+		// Jendela baru: aktivitas lanjutan digabung ke ringkasan berikutnya.
+		e.state[key] = &cool{Until: now.Add(e.Cooldown), RuleID: c.RuleID, Severity: c.Severity, Title: c.Title, First: now, Last: now}
+		if len(route.Channels) == 0 {
+			continue
+		}
+		msgs, err := e.messages(a, route, now)
+		if err != nil {
+			return spool.Batch{}, err
+		}
+		b.Outbox = append(b.Outbox, msgs...)
+	}
+	e.prune(now)
+	return b, e.appendState(&b)
+}
+
+func (e *Engine) messages(a alert.Alert, route Route, now time.Time) ([]spool.Message, error) {
+	body, err := json.Marshal(alert.Envelope{Kind: "alert", Alert: &a})
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > spool.MaxMessageBytes {
+		a.Attributes = map[string]any{"note": "atribut dipotong karena terlalu besar"}
+		if body, err = json.Marshal(alert.Envelope{Kind: "alert", Alert: &a}); err != nil {
+			return nil, err
+		}
+	}
+	var notBefore time.Time
+	if a.Severity == string(event.Warn) && e.WarnDelay > 0 {
+		notBefore = now.Add(e.WarnDelay) // warn dikumpulkan lalu dikirim sebagai satu pesan
+	}
+	out := make([]spool.Message, 0, len(route.Channels))
+	for _, ch := range route.Channels {
+		out = append(out, spool.Message{Sink: ch, Body: body, NotBefore: notBefore})
+	}
+	return out, nil
+}
+
+func (e *Engine) appendState(b *spool.Batch) error {
+	raw, err := json.Marshal(e.state)
+	if err != nil {
+		return err
+	}
+	b.Cursors = append(b.Cursors, spool.Cursor{Source: StateSource, Value: string(raw)})
+	return nil
+}
+
+// prune membuang jendela yang sudah berakhir tanpa kejadian tertahan.
+// Jendela dengan kejadian tertahan dibiarkan sampai Tick melaporkannya.
 func (e *Engine) prune(now time.Time) {
 	for k, c := range e.state {
 		if now.After(c.Until) && (c.Suppressed == 0 || now.Sub(c.Until) > 24*time.Hour) {
@@ -145,12 +255,58 @@ func (e *Engine) prune(now time.Time) {
 	}
 }
 
+func trackIP(c *cool, attrs map[string]any) {
+	ip, _ := attrs["ip"].(string)
+	if ip == "" {
+		return
+	}
+	if c.IPs == nil {
+		c.IPs = map[string]int{}
+	}
+	if _, ok := c.IPs[ip]; ok || len(c.IPs) < maxTrackedIPs {
+		c.IPs[ip]++
+	}
+}
+
+func topIPs(m map[string]int, n int) []string {
+	type kv struct {
+		ip string
+		n  int
+	}
+	list := make([]kv, 0, len(m))
+	for ip, c := range m {
+		list = append(list, kv{ip, c})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].n != list[j].n {
+			return list[i].n > list[j].n
+		}
+		return list[i].ip < list[j].ip
+	})
+	var out []string
+	for i := 0; i < len(list) && i < n; i++ {
+		out = append(out, fmt.Sprintf("%s (%d)", list[i].ip, list[i].n))
+	}
+	return out
+}
+
+func maxSeverity(a, b event.Severity) event.Severity {
+	if rank[b] > rank[a] {
+		return b
+	}
+	return a
+}
+
 func withTitle(attrs map[string]any, title string) map[string]any {
+	return withValue(attrs, "title", title)
+}
+
+func withValue(attrs map[string]any, key string, value any) map[string]any {
 	out := make(map[string]any, len(attrs)+1)
 	for k, v := range attrs {
 		out[k] = v
 	}
-	out["title"] = title
+	out[key] = value
 	return out
 }
 

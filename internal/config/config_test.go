@@ -3,15 +3,11 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
-
-const validTOML = `[webhook]
-url = "https://receiver.example.test/api/security/v1/events"
-token_file = "ingest.token"
-`
 
 func writeFixture(t *testing.T, name, content string) string {
 	t.Helper()
@@ -22,65 +18,215 @@ func writeFixture(t *testing.T, name, content string) string {
 	return path
 }
 
-func TestLoadDefaultsAndRelativeToken(t *testing.T) {
-	path := writeFixture(t, "sentinel.toml", validTOML)
-	tokenPath := filepath.Join(filepath.Dir(path), "ingest.token")
-	if err := os.WriteFile(tokenPath, []byte("example-token\r\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.HeartbeatEvery != 30*time.Second || cfg.Spool.MaxAge != 72*time.Hour || cfg.Spool.MaxBytes != 256*1024*1024 {
-		t.Fatalf("unexpected defaults: %+v", cfg)
-	}
-	if token, err := cfg.Webhook.ReadBearerToken(); err != nil || token != "example-token" {
-		t.Fatalf("failed reading relative token file: %v", err)
+func touch(t *testing.T, root string, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		full := filepath.Join(root, filepath.FromSlash(p))
+		if strings.HasSuffix(p, "/") {
+			if err := os.MkdirAll(full, 0755); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("x\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
-func TestLoadOverrides(t *testing.T) {
-	path := writeFixture(t, "sentinel.toml", `
-state_dir = "/srv/sentinel"
-heartbeat_every = "45s"
-[spool]
-max_age = "24h"
-max_bytes = 4096
-`+validTOML+`timeout = "3s"`)
-	cfg, err := Load(path)
+// fakeHost membuat host Laravel + nginx + PHP-FPM tiruan.
+func fakeHost(t *testing.T) Host {
+	t.Helper()
+	root := t.TempDir()
+	touch(t, root,
+		"/etc/nginx/nginx.conf", "/etc/php/8.2/fpm/", "/var/www/app/artisan",
+		"/var/www/app/storage/logs/laravel.log", "/var/log/nginx/app.access.log", "/var/log/auth.log",
+		"/var/log/audit/audit.log",
+	)
+	if err := os.WriteFile(filepath.Join(root, "etc", "passwd"), []byte("root:x:0:0::/root:/bin/bash\nwww-data:x:33:33::/var/www:/usr/sbin/nologin\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return Host{
+		Root:     root,
+		Hostname: func() (string, error) { return "web-01", nil },
+		Addrs:    func() ([]string, error) { return []string{"127.0.0.1", "192.0.2.10"}, nil },
+	}
+}
+
+func noEnv(string) (string, bool) { return "", false }
+
+func load(t *testing.T, h Host, body string) (Config, error) {
+	t.Helper()
+	return LoadWith(writeFixture(t, "sentinel.env", body), h, noEnv)
+}
+
+func TestAutoDetectsStackAndSources(t *testing.T) {
+	h := fakeHost(t)
+	cfg, err := load(t, h, "TELEGRAM_BOT_TOKEN=123456:ABC-def\nTELEGRAM_CHAT_ID=-100123\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.StateDir != "/srv/sentinel" || cfg.HeartbeatEvery != 45*time.Second || cfg.Spool.MaxAge != 24*time.Hour ||
-		cfg.Spool.MaxBytes != 4096 || cfg.Webhook.Timeout != 3*time.Second {
-		t.Fatalf("unexpected config: %+v", cfg)
+	if got := strings.Join(cfg.Profiles, ","); got != "linux,nginx,php,laravel" {
+		t.Fatalf("profiles %s", got)
+	}
+	if got := strings.Join(cfg.Sources, ","); got != "ssh,persistence,weblog,applog,auditd" {
+		t.Fatalf("sources %s", got)
+	}
+	c := cfg.Collectors
+	if strings.Join(c.Process.WatchUsers, ",") != "www-data" || !c.WebLog.PHPExec || cfg.HostLabel != "web-01" {
+		t.Fatalf("web users %v php %v host %s", c.Process.WatchUsers, c.WebLog.PHPExec, cfg.HostLabel)
+	}
+	if !hasWatch(c.Persistence.Watch, "/var/www/app/public/*.php", "critical") ||
+		strings.Join(c.AppLog.Globs, ",") != "/var/www/app/storage/logs/laravel*.log" {
+		t.Fatalf("laravel paths not derived: %+v %v", c.Persistence.Watch, c.AppLog.Globs)
+	}
+	if !matchAnyRe(t, c.Process.Allow, "/usr/bin/php8.2 /var/www/app/artisan schedule:run") ||
+		matchAnyRe(t, c.Process.Allow, "bash -c id") {
+		t.Fatal("exec allow list wrong")
+	}
+	if strings.Join(c.WebLog.TrustedIPs, ",") != "127.0.0.1,::1,192.0.2.10" {
+		t.Fatalf("trusted %v", c.WebLog.TrustedIPs)
+	}
+	r := cfg.Notify.Routes
+	if strings.Join(r["critical"].Channels, ",") != "telegram" || !r["info"].Digest || len(r["info"].Channels) != 0 {
+		t.Fatalf("routes %+v", r)
+	}
+	if cfg.Notify.DigestHour != 7 || cfg.Notify.WarnDelay != 2*time.Minute {
+		t.Fatalf("notify %+v", cfg.Notify)
+	}
+	if want := filepath.Join(filepath.Dir(cfg.Path), "known_keys.txt"); c.SSH.KnownKeysFile != want {
+		t.Fatalf("known keys %s", c.SSH.KnownKeysFile)
+	}
+}
+
+func TestExplicitSettings(t *testing.T) {
+	h := fakeHost(t)
+	secret := writeFixture(t, "smtp.pass", "s3cret\n")
+	cfg, err := load(t, h, strings.Join([]string{
+		"SENTINEL_PROFILES=auto,-php,node",
+		"SENTINEL_SOURCES=auto,-applog",
+		"SENTINEL_TZ=Asia/Jakarta",
+		"SENTINEL_DIGEST_AT=off",
+		"SENTINEL_RULES=ssh.login.known=warn,web.scan=off",
+		"SMTP_HOST=smtp.example.test", "SMTP_FROM=a@example.test", "SMTP_TO=b@example.test",
+		"SMTP_USERNAME=u", "SMTP_PASSWORD_FILE=" + secret,
+		"SENTINEL_ROUTE_WARN=email,digest",
+		"WATCH_IGNORE=/etc/pam.d/*",
+		"WATCH_CRITICAL=/opt/app/config.yml",
+		"IOC_WEB_PATHS=*/artx*.php",
+		"WEB_EXEC_ALLOW=node /srv/worker.js*",
+		"TYPO_KEY=1",
+	}, "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(cfg.Profiles, ",") != "linux,nginx,laravel,node" || cfg.Collectors.WebLog.PHPExec {
+		t.Fatalf("profiles %v", cfg.Profiles)
+	}
+	if cfg.Collectors.AppLog.Enabled || !cfg.Collectors.WebLog.Enabled {
+		t.Fatal("source toggles ignored")
+	}
+	if cfg.Location.String() != "Asia/Jakarta" || cfg.Notify.DigestHour != -1 || cfg.Rules.Severity["web.scan"] != "off" {
+		t.Fatalf("cfg %+v", cfg.Notify)
+	}
+	if cfg.Env["SMTP_PASSWORD"] != "s3cret" {
+		t.Fatal("secret file not read")
+	}
+	if w := cfg.Notify.Routes["warn"]; strings.Join(w.Channels, ",") != "email" || !w.Digest {
+		t.Fatalf("warn route %+v", w)
+	}
+	if hasWatch(cfg.Collectors.Persistence.Watch, "/etc/pam.d/*", "warn") || !hasWatch(cfg.Collectors.Persistence.Watch, "/opt/app/config.yml", "critical") {
+		t.Fatal("watch overrides ignored")
+	}
+	if !matchAnyRe(t, cfg.Collectors.WebLog.IOC, "/artx6c5.php?x=1") || !matchAnyRe(t, cfg.Collectors.Process.Allow, "node /srv/worker.js --q") {
+		t.Fatal("wildcards not applied")
+	}
+	if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "TYPO_KEY") {
+		t.Fatalf("warnings %v", cfg.Warnings)
+	}
+}
+
+func TestEnvironmentOverridesFile(t *testing.T) {
+	h := fakeHost(t)
+	lookup := func(k string) (string, bool) {
+		if k == "SENTINEL_HOST_LABEL" {
+			return "from-env", true
+		}
+		return "", false
+	}
+	cfg, err := LoadWith(writeFixture(t, "sentinel.env", "SENTINEL_HOST_LABEL=from-file\n"), h, lookup)
+	if err != nil || cfg.HostLabel != "from-env" {
+		t.Fatalf("%v %s", err, cfg.HostLabel)
 	}
 }
 
 func TestRejectInvalidConfiguration(t *testing.T) {
-	for _, tc := range []struct{ name, body, message string }{
-		{"unknown key", validTOML + "timeuot = '10s'", "unknown configuration key"},
-		{"invalid duration", `heartbeat_every = "bad-value"` + "\n" + validTOML, "invalid TOML"},
-		{"nonpositive duration", "heartbeat_every = '0s'\n" + validTOML, "heartbeat_every"},
-		{"invalid spool limit", "[spool]\nmax_bytes = 0\n" + validTOML, "spool.max_bytes"},
-		{"http endpoint", strings.Replace(validTOML, "https:", "http:", 1), "HTTPS URL"},
-		{"embedded credential", strings.Replace(validTOML, "receiver.", "user:secret@receiver.", 1), "HTTPS URL"},
-		{"oversize", strings.Repeat("#", maxConfigSize+1), "file exceeds"},
+	h := fakeHost(t)
+	for body, want := range map[string]string{
+		"SENTINEL_ROUTE_CRITICAL=telegram":                             "not configured",
+		"SENTINEL_PROFILES=auto,cobol":                                 "unknown name",
+		"SENTINEL_RULES=web.scan=loud":                                 "SENTINEL_RULES",
+		"SENTINEL_DIGEST_AT=7pm":                                       "HH:MM",
+		"SENTINEL_COOLDOWN=lama":                                       "duration",
+		"SENTINEL_TZ=Mars/Olympus":                                     "time zone",
+		"SENTINEL_SOURCES=crowdsec":                                    "CROWDSEC_API_KEY",
+		"WEBHOOK_URL=http://receiver.example.test\nWEBHOOK_TOKEN=abc":  "HTTPS",
+		"WEBHOOK_URL=https://receiver.example.test\nWEBHOOK_TOKEN=a b": "bearer token",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := Load(writeFixture(t, "sentinel.toml", tc.body))
-			if err == nil || !strings.Contains(err.Error(), tc.message) || strings.Contains(err.Error(), "user:secret") {
-				t.Fatalf("expected %q without credentials, got %v", tc.message, err)
-			}
-		})
+		_, err := load(t, h, body)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: want %q, got %v", body, want, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "a b") {
+			t.Errorf("token leaked: %v", err)
+		}
 	}
 }
 
-func TestRejectInvalidBearerTokenWithoutLeakingIt(t *testing.T) {
-	const invalid = "first-token\nsecond-token"
-	webhook := Webhook{TokenFile: writeFixture(t, "ingest.token", invalid)}
-	if token, err := webhook.ReadBearerToken(); token != "" || err == nil || strings.Contains(err.Error(), "first-token") {
-		t.Fatal("expected rejection without exposing the token")
+func TestEmptyHostStillLoads(t *testing.T) {
+	cfg, err := LoadWith("", Host{Root: t.TempDir()}, noEnv)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if strings.Join(cfg.Sources, ",") != "persistence" || strings.Join(cfg.Profiles, ",") != "linux" {
+		t.Fatalf("sources %v profiles %v", cfg.Sources, cfg.Profiles)
+	}
+	if len(cfg.Notify.Channels) != 0 || cfg.Notify.Routes["critical"].Digest {
+		t.Fatalf("routes %+v", cfg.Notify.Routes)
+	}
+}
+
+func TestEveryKeyDocumentedOnce(t *testing.T) {
+	seen := map[string]bool{}
+	for _, k := range Keys {
+		if seen[k.Name] || k.Group == "" {
+			t.Fatalf("key %s duplicated or without group", k.Name)
+		}
+		seen[k.Name] = true
+	}
+	if !KnownKey("SMTP_PASSWORD_FILE") || KnownKey("SMTP_HOST_FILE") {
+		t.Fatal("_FILE only allowed for secrets")
+	}
+}
+
+func hasWatch(list []Watch, glob, sev string) bool {
+	for _, w := range list {
+		if w.Glob == glob && w.Severity == sev {
+			return true
+		}
+	}
+	return false
+}
+
+func matchAnyRe(t *testing.T, patterns []string, s string) bool {
+	t.Helper()
+	for _, p := range patterns {
+		if regexp.MustCompile(p).MatchString(s) {
+			return true
+		}
+	}
+	return false
 }

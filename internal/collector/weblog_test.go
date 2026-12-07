@@ -21,12 +21,15 @@ func newWebLog(t *testing.T, glob string) *WebLog {
 		}
 		return re
 	}
-	return &WebLog{Globs: []string{glob}, IOC: compile(d.IOC), PHPAllow: compile(d.PHPAllow), SensitiveOK: compile(d.SensitiveOK),
+	ioc := append(append([]string{}, d.IOC...), `0977e30b`, `/artx[^/ ]*.php`)
+	return &WebLog{Globs: []string{glob}, IOC: compile(ioc), PHPExec: true, TrustedIPs: map[string]bool{"127.0.0.1": true}, PHPAllow: compile(d.PHPAllow), SensitiveOK: compile(d.SensitiveOK),
 		AdminAction: compile(d.AdminAction), ScanThreshold: 50, EnumThreshold: 20, IgnoreIPs: map[string]bool{"10.9.9.9": true}, Interval: time.Minute}
 }
 
-func line(ip, method, path string, status int) string {
-	return fmt.Sprintf(`%s - - [06/Dec/2026:13:31:52 +0700] "%s %s HTTP/2.0" %d 123 "-" "curl/8.4.0"`+"\n", ip, method, path, status)
+func line(ip, method, path string, status int) string { return lineSize(ip, method, path, status, 123) }
+
+func lineSize(ip, method, path string, status, size int) string {
+	return fmt.Sprintf(`%s - - [06/Dec/2026:13:31:52 +0700] "%s %s HTTP/2.0" %d %d "-" "curl/8.4.0"`+"\n", ip, method, path, status, size)
 }
 
 func TestWebLogIncidentPatterns(t *testing.T) {
@@ -39,11 +42,19 @@ func TestWebLogIncidentPatterns(t *testing.T) {
 		t.Fatal(err)
 	}
 	var b strings.Builder
-	b.WriteString(line("198.51.100.99", "POST", "/0977e30b.php", 404))     // webshell sudah ditutup
-	b.WriteString(line("198.51.100.98", "POST", "/0977e30b.php", 404))     // -> agregat info
-	b.WriteString(line("203.0.113.130", "POST", "/artx6c5mxtba.php", 200)) // webshell aktif
-	b.WriteString(line("192.0.2.11", "GET", "/shell.php?cmd=id", 200))     // PHP lain dieksekusi
-	b.WriteString(line("192.0.2.11", "GET", "/index.php?page=2", 200))     // diizinkan
+	b.WriteString(line("198.51.100.99", "POST", "/0977e30b.php", 404))      // webshell sudah ditutup
+	b.WriteString(line("198.51.100.98", "POST", "/0977e30b.php", 404))      // -> agregat info
+	b.WriteString(line("203.0.113.130", "POST", "/artx6c5mxtba.php", 200))  // webshell aktif
+	b.WriteString(line("192.0.2.11", "GET", "/shell.php?cmd=id", 200))      // nama webshell umum
+	b.WriteString(lineSize("192.0.2.11", "POST", "/mk_test.php", 200, 116)) // PHP lain dieksekusi
+	for i := 0; i < 10; i++ {
+		b.WriteString(lineSize("192.0.2.12", "GET", fmt.Sprintf("/wp-probe-%d.php", i), 200, 580)) // SPA menjawab 200 untuk apa pun
+	}
+	for _, p := range []string{"/ed01aa01.php", "/ed01aa02.php", "/ed01aa03.php", "/ed01aa04.php", "/diag1.php"} {
+		b.WriteString(lineSize("192.0.2.13", "POST", p, 200, 31)) // beberapa webshell kecil berisi sama: tetap php_exec
+	}
+	b.WriteString(line("127.0.0.1", "GET", "/backups?list-type=2", 200)) // SDK internal -> info
+	b.WriteString(line("192.0.2.11", "GET", "/index.php?page=2", 200))   // diizinkan
 	b.WriteString(line("203.0.113.231", "GET", "/backups?list-type=2&max-keys=1000", 200))
 	b.WriteString(line("203.0.113.231", "GET", "/minio/admin/v3/info", 200)) // admin API MinIO
 	b.WriteString(line("198.51.100.36", "POST", "/api/admin/users", 201))
@@ -60,11 +71,17 @@ func TestWebLogIncidentPatterns(t *testing.T) {
 	count := map[string]int{}
 	for _, o := range obs {
 		count[o.RuleID]++
+		if o.RuleID == "web.sensitive_ok" && o.Attributes["ip"] == "127.0.0.1" && o.Severity != "info" {
+			t.Errorf("internal call must be info: %+v", o)
+		}
+		if o.RuleID == "web.php_exec" && strings.Contains(o.Title, "wp-probe") {
+			t.Errorf("catch-all paths must not be php_exec: %s", o.Title)
+		}
 		if strings.Contains(fmt.Sprint(o.Attributes), "secret") {
 			t.Errorf("token value leaked in %s: %v", o.RuleID, o.Attributes)
 		}
 	}
-	want := map[string]int{"web.ioc_hit": 1, "web.php_exec": 1, "web.sensitive_ok": 2, "web.admin_action": 1, "web.id_enum": 1, "web.ioc_blocked": 1}
+	want := map[string]int{"web.ioc_hit": 2, "web.php_exec": 6, "web.catch_all": 1, "web.sensitive_ok": 3, "web.admin_action": 1, "web.id_enum": 1, "web.ioc_blocked": 1}
 	for rule, n := range want {
 		if count[rule] != n {
 			t.Errorf("%s: want %d got %d (all: %v)", rule, n, count[rule], count)

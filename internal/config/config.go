@@ -1,4 +1,5 @@
-// Package config loads and validates the Sentinel agent configuration.
+// Package config memuat konfigurasi agen dari satu file .env (KEY=VALUE).
+// Semua nilai punya bawaan aman; bagian bertanda "auto" dideteksi dari host.
 package config
 
 import (
@@ -9,180 +10,590 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
-
-	"github.com/BurntSushi/toml"
+	_ "time/tzdata" // SENTINEL_TZ tetap jalan di host tanpa paket tzdata
 )
 
 const (
-	DefaultPath   = "/etc/sentinel-guard/sentinel.toml"
-	maxConfigSize = 64 * 1024
-	maxTokenSize  = 4096
+	DefaultPath  = "/etc/sentinel-guard/sentinel.env"
+	maxTokenSize = 4096
 )
+
+// SourceNames adalah semua sumber deteksi, dalam urutan tampilan.
+var SourceNames = []string{"ssh", "persistence", "process", "listen", "weblog", "applog", "auditd", "crowdsec", "vault"}
 
 var bearerTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 
 type Config struct {
-	StateDir       string        `toml:"state_dir"`
-	HeartbeatEvery time.Duration `toml:"heartbeat_every"`
-	// HostLabel adalah nama host yang tampil di notifikasi (bukan identitas webhook).
-	HostLabel string `toml:"host_label"`
-	// EnvFile berisi kredensial sink (SMTP, Telegram, dead-man). Relatif terhadap file TOML.
-	EnvFile    string     `toml:"env_file"`
-	Spool      Spool      `toml:"spool"`
-	Webhook    Webhook    `toml:"webhook"`
-	Notify     Notify     `toml:"notify"`
-	Rules      Rules      `toml:"rules"`
-	Collectors Collectors `toml:"collectors"`
+	Path           string // file .env yang dimuat ("" = hanya environment)
+	HostLabel      string
+	StateDir       string
+	Location       *time.Location
+	Profiles       []string
+	Sources        []string
+	HeartbeatEvery time.Duration
+	Spool          Spool
+	Webhook        Webhook
+	Notify         Notify
+	Rules          Rules
+	Collectors     Collectors
 
-	// Env adalah isi EnvFile yang sudah dimuat. Tidak pernah dicetak.
-	Env Env `toml:"-"`
+	// Env adalah isi file .env + environment. Tidak pernah dicetak.
+	Env Env
+	// Warnings berisi hal yang perlu diperiksa tetapi tidak menghentikan agen.
+	Warnings []string
 }
 
 type Spool struct {
-	MaxBytes int64         `toml:"max_bytes"`
-	MaxAge   time.Duration `toml:"max_age"`
+	MaxBytes int64
+	MaxAge   time.Duration
 }
 
-// Webhook opsional: kosongkan url untuk mode tanpa penerima (hanya notifikasi).
+// Webhook opsional: URL kosong = tanpa penerima (hanya notifikasi).
 type Webhook struct {
-	URL       string        `toml:"url"`
-	TokenFile string        `toml:"token_file"`
-	Timeout   time.Duration `toml:"timeout"`
+	URL     string
+	Timeout time.Duration
+	token   string
 }
 
 func (w Webhook) Enabled() bool { return strings.TrimSpace(w.URL) != "" }
 
+// ReadBearerToken mengembalikan token tanpa memasukkan isinya ke pesan error.
+func (w Webhook) ReadBearerToken() (string, error) {
+	token := strings.TrimSpace(w.token)
+	if token == "" || len(token) > maxTokenSize || !bearerTokenPattern.MatchString(token) {
+		return "", errors.New("WEBHOOK_TOKEN must contain one bearer token")
+	}
+	return token, nil
+}
+
+// Route menentukan ke mana alert dengan satu severity dikirim.
+type Route struct {
+	Channels []string
+	Digest   bool
+}
+
 type Notify struct {
-	// MinSeverity: observasi dengan severity ini atau lebih tinggi dikirim segera.
-	// Di bawahnya masuk digest harian.
-	MinSeverity string        `toml:"min_severity"`
-	Cooldown    time.Duration `toml:"cooldown"`
-	// DigestHour jam lokal (0-23) pengiriman ringkasan harian; -1 untuk mematikan.
-	DigestHour   int           `toml:"digest_hour"`
-	DeadmanEvery time.Duration `toml:"deadman_every"`
-	SendTimeout  time.Duration `toml:"send_timeout"`
+	Channels     []string         // saluran manusia yang terkonfigurasi (telegram, email)
+	Routes       map[string]Route // per severity: info, warn, critical
+	Cooldown     time.Duration
+	WarnDelay    time.Duration
+	DigestHour   int // -1 = ringkasan harian mati
+	DigestMinute int
+	DeadmanEvery time.Duration
+	SendTimeout  time.Duration
 }
 
 type Rules struct {
 	// Severity menimpa severity bawaan per rule_id. Nilai "off" mematikan rule.
-	Severity map[string]string `toml:"severity"`
+	Severity map[string]string
 }
 
 type Collectors struct {
-	SSH         SSH         `toml:"ssh"`
-	Persistence Persistence `toml:"persistence"`
-	Process     Process     `toml:"process"`
-	Listen      Listen      `toml:"listen"`
-	WebLog      WebLog      `toml:"weblog"`
-	AppLog      AppLog      `toml:"applog"`
-	Vault       Vault       `toml:"vault"`
+	SSH         SSH
+	Persistence Persistence
+	Process     Process
+	Listen      Listen
+	WebLog      WebLog
+	AppLog      AppLog
+	Audit       Audit
+	CrowdSec    CrowdSec
+	Vault       Vault
+
+	webUserCandidates []string
 }
 
 type SSH struct {
-	Enabled bool          `toml:"enabled"`
-	Every   time.Duration `toml:"every"`
-	AuthLog string        `toml:"auth_log"`
-	// KnownKeysFile: satu fingerprint per baris ("SHA256:... label"). Relatif terhadap file TOML.
-	KnownKeysFile string `toml:"known_keys_file"`
+	Enabled bool
+	Every   time.Duration
+	AuthLog string
+	// KnownKeysFile: satu fingerprint per baris ("SHA256:... label").
+	KnownKeysFile string
 }
 
 type Watch struct {
-	Glob     string `toml:"glob"`
-	Severity string `toml:"severity"`
+	Glob     string
+	Severity string
 	// ScanIOC memeriksa isi file (maks 1 MiB) terhadap Persistence.IOC.
-	ScanIOC bool `toml:"scan_ioc"`
+	ScanIOC bool
 }
 
 type Persistence struct {
-	Enabled bool          `toml:"enabled"`
-	Every   time.Duration `toml:"every"`
-	Watch   []Watch       `toml:"watch"`
-	IOC     []string      `toml:"ioc"`
+	Enabled bool
+	Every   time.Duration
+	Watch   []Watch
+	IOC     []string
 }
 
 type Process struct {
-	Enabled    bool          `toml:"enabled"`
-	Every      time.Duration `toml:"every"`
-	ProcRoot   string        `toml:"proc_root"`
-	WatchUsers []string      `toml:"watch_users"`
-	Allow      []string      `toml:"allow"`
-	TmpDirs    []string      `toml:"tmp_dirs"`
+	Enabled    bool
+	Every      time.Duration
+	ProcRoot   string
+	WatchUsers []string
+	Allow      []string // regex baris perintah yang wajar untuk user web
+	Suspicious []string // nama program yang selalu critical bila dijalankan user web
+	TmpDirs    []string
 }
 
 type Listen struct {
-	Enabled  bool          `toml:"enabled"`
-	Every    time.Duration `toml:"every"`
-	ProcRoot string        `toml:"proc_root"`
+	Enabled  bool
+	Every    time.Duration
+	ProcRoot string
 }
 
 type WebLog struct {
-	Enabled       bool          `toml:"enabled"`
-	Every         time.Duration `toml:"every"`
-	Globs         []string      `toml:"globs"`
-	IOC           []string      `toml:"ioc"`
-	PHPAllow      []string      `toml:"php_allow"`
-	SensitiveOK   []string      `toml:"sensitive_ok"`
-	AdminAction   []string      `toml:"admin_action"`
-	ScanThreshold int           `toml:"scan_threshold"`
-	EnumThreshold int           `toml:"enum_threshold"`
-	IgnoreIPs     []string      `toml:"ignore_ips"`
+	Enabled       bool
+	Every         time.Duration
+	Globs         []string
+	IOC           []string
+	PHPExec       bool
+	PHPAllow      []string
+	SensitiveOK   []string
+	AdminAction   []string
+	ScanThreshold int
+	EnumThreshold int
+	IgnoreIPs     []string
+	TrustedIPs    []string
 }
 
 type AppLog struct {
-	Enabled          bool          `toml:"enabled"`
-	Every            time.Duration `toml:"every"`
-	Globs            []string      `toml:"globs"`
-	RCE              []string      `toml:"rce"`
-	DecryptThreshold int           `toml:"decrypt_threshold"`
+	Enabled          bool
+	Every            time.Duration
+	Globs            []string
+	RCE              []string
+	DecryptThreshold int
+}
+
+type Audit struct {
+	Enabled     bool
+	Every       time.Duration
+	Log         string
+	KeySeverity map[string]string // key -> critical|warn|info|ignore|exec
+	WebUsers    []string
+	Allow       []string
+	Suspicious  []string
+}
+
+type CrowdSec struct {
+	Enabled       bool
+	Every         time.Duration
+	LAPI          string
+	APIKey        string
+	IgnoreOrigins []string
 }
 
 type Vault struct {
-	Enabled bool          `toml:"enabled"`
-	Every   time.Duration `toml:"every"`
-	Addr    string        `toml:"addr"`
+	Enabled bool
+	Every   time.Duration
+	Addr    string
 }
 
 var severities = map[string]bool{"info": true, "warn": true, "critical": true}
 
+// Load membaca file .env (path kosong = hanya environment proses) dan
+// mendeteksi host yang sedang berjalan.
 func Load(path string) (Config, error) {
-	data, err := readLimited(path, maxConfigSize)
-	if err != nil {
-		return Config{}, fmt.Errorf("read configuration: %w", err)
+	return LoadWith(path, RealHost(), os.LookupEnv)
+}
+
+// LoadWith dipakai test: host dan environment bisa diganti.
+func LoadWith(path string, h Host, lookup func(string) (string, bool)) (Config, error) {
+	env := Env{}
+	if path != "" {
+		var err error
+		if env, err = LoadEnv(path); err != nil {
+			return Config{}, err
+		}
+	}
+	for _, k := range Keys {
+		if v, ok := lookup(k.Name); ok {
+			env[k.Name] = v
+		}
+		if k.Secret {
+			if v, ok := lookup(k.Name + "_FILE"); ok {
+				env[k.Name+"_FILE"] = v
+			}
+		}
+	}
+	baseDir := "."
+	if path != "" {
+		baseDir = filepath.Dir(path)
+	}
+	if err := env.resolveSecretFiles(baseDir); err != nil {
+		return Config{}, err
 	}
 	cfg := Defaults()
-	metadata, err := toml.Decode(string(data), &cfg)
-	if err != nil {
-		var parseError toml.ParseError
-		if errors.As(err, &parseError) {
-			return Config{}, fmt.Errorf("invalid TOML near line %d", parseError.Position.Line)
-		}
-		return Config{}, errors.New("invalid TOML configuration")
-	}
-	if unknown := metadata.Undecoded(); len(unknown) != 0 {
-		return Config{}, fmt.Errorf("unknown configuration key %q", unknown[0].String())
+	cfg.Path = path
+	cfg.Env = env
+	if err := cfg.fromEnv(h, baseDir); err != nil {
+		return Config{}, err
 	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}
-	dir := filepath.Dir(path)
-	cfg.Webhook.TokenFile = relativeTo(dir, cfg.Webhook.TokenFile)
-	cfg.Collectors.SSH.KnownKeysFile = relativeTo(dir, cfg.Collectors.SSH.KnownKeysFile)
-	if cfg.EnvFile != "" {
-		cfg.EnvFile = relativeTo(dir, cfg.EnvFile)
-		env, err := LoadEnv(cfg.EnvFile)
-		if err != nil {
-			return Config{}, err
+	return cfg, nil
+}
+
+func (cfg *Config) warn(format string, args ...any) {
+	cfg.Warnings = append(cfg.Warnings, fmt.Sprintf(format, args...))
+}
+
+func (cfg *Config) fromEnv(h Host, baseDir string) error {
+	e := cfg.Env
+	for name := range e {
+		if !KnownKey(name) {
+			cfg.warn("variabel %s tidak dikenal (salah ketik?)", name)
 		}
-		cfg.Env = env
 	}
-	if cfg.HostLabel == "" {
-		if name, err := os.Hostname(); err == nil {
+	sort.Strings(cfg.Warnings)
+
+	cfg.HostLabel = e.get("SENTINEL_HOST_LABEL")
+	if cfg.HostLabel == "" && h.Hostname != nil {
+		if name, err := h.Hostname(); err == nil {
 			cfg.HostLabel = name
 		}
 	}
-	return cfg, nil
+	if v := e.get("SENTINEL_STATE_DIR"); v != "" {
+		cfg.StateDir = v
+	}
+	if tz := e.get("SENTINEL_TZ"); tz != "" {
+		loc, err := time.LoadLocation(tz)
+		if err != nil {
+			return errors.New("SENTINEL_TZ is not a known time zone (example: Asia/Jakarta)")
+		}
+		cfg.Location = loc
+	}
+
+	// Profil dan pola per stack.
+	profiles, err := resolveList("SENTINEL_PROFILES", e.getOr("SENTINEL_PROFILES", "auto"), ProfileNames, func() []string { return DetectProfiles(h) })
+	if err != nil {
+		return err
+	}
+	if !contains(profiles, "linux") {
+		profiles = append([]string{"linux"}, profiles...)
+	}
+	cfg.Profiles = profiles
+	ApplyProfiles(cfg, h, profiles...)
+	c := &cfg.Collectors
+
+	webUsers := e.list("WEB_USERS")
+	if len(webUsers) == 0 || (len(webUsers) == 1 && webUsers[0] == "auto") {
+		webUsers = existingUsers(h, c.webUserCandidates)
+	}
+	c.Process.WatchUsers = webUsers
+	c.Process.Allow = append(c.Process.Allow, wildcardsToRegexps(e.list("WEB_EXEC_ALLOW"))...)
+
+	for sev, key := range map[string]string{"critical": "WATCH_CRITICAL", "warn": "WATCH_WARN"} {
+		for _, g := range e.list(key) {
+			c.Persistence.Watch = append(c.Persistence.Watch, Watch{Glob: g, Severity: sev})
+		}
+	}
+	if ignore := e.list("WATCH_IGNORE"); len(ignore) > 0 {
+		kept := c.Persistence.Watch[:0]
+		for _, w := range c.Persistence.Watch {
+			if !matchesAnyWildcard(ignore, w.Glob) {
+				kept = append(kept, w)
+			}
+		}
+		c.Persistence.Watch = kept
+	}
+	c.Persistence.IOC = append(c.Persistence.IOC, literalsToRegexps(e.list("IOC_FILE_STRINGS"))...)
+
+	// Log web.
+	if paths := e.list("WEBLOG_PATHS"); len(paths) > 0 && !(len(paths) == 1 && paths[0] == "auto") {
+		c.WebLog.Globs = paths
+	}
+	c.WebLog.IOC = append(c.WebLog.IOC, pathWildcards(e.list("IOC_WEB_PATHS"))...)
+	c.WebLog.AdminAction = append(c.WebLog.AdminAction, pathWildcards(e.list("WEBLOG_ADMIN_PATHS"))...)
+	c.WebLog.IgnoreIPs = e.list("WEBLOG_IGNORE_IPS")
+	trusted := e.list("WEBLOG_TRUSTED_IPS")
+	if len(trusted) == 0 || (len(trusted) == 1 && trusted[0] == "auto") {
+		trusted = []string{"127.0.0.1", "::1"}
+		if h.Addrs != nil {
+			if addrs, err := h.Addrs(); err == nil {
+				for _, a := range addrs {
+					if !contains(trusted, a) {
+						trusted = append(trusted, a)
+					}
+				}
+			}
+		}
+	}
+	c.WebLog.TrustedIPs = trusted
+	if c.WebLog.ScanThreshold, err = e.intOr("WEBLOG_SCAN_THRESHOLD", c.WebLog.ScanThreshold); err != nil {
+		return err
+	}
+	if c.WebLog.EnumThreshold, err = e.intOr("WEBLOG_ENUM_THRESHOLD", c.WebLog.EnumThreshold); err != nil {
+		return err
+	}
+	if paths := e.list("APPLOG_PATHS"); len(paths) > 0 && !(len(paths) == 1 && paths[0] == "auto") {
+		c.AppLog.Globs = paths
+	}
+
+	// SSH.
+	switch v := e.getOr("SSH_AUTH_LOG", "auto"); v {
+	case "auto":
+		c.SSH.AuthLog = "/var/log/auth.log"
+		if !h.exists("/var/log/auth.log") && h.exists("/var/log/secure") {
+			c.SSH.AuthLog = "/var/log/secure"
+		}
+	default:
+		c.SSH.AuthLog = v
+	}
+	c.SSH.KnownKeysFile = relativeTo(baseDir, e.getOr("SSH_KNOWN_KEYS", "known_keys.txt"))
+
+	// auditd.
+	if v := e.get("AUDITD_LOG"); v != "" {
+		c.Audit.Log = v
+	}
+	for sev, key := range map[string]string{"critical": "AUDITD_CRITICAL_KEYS", "warn": "AUDITD_WARN_KEYS", "info": "AUDITD_INFO_KEYS", "ignore": "AUDITD_IGNORE_KEYS"} {
+		for _, k := range e.list(key) {
+			c.Audit.KeySeverity[k] = sev
+		}
+	}
+	c.Audit.WebUsers = webUsers
+	c.Audit.Allow = c.Process.Allow
+	c.Audit.Suspicious = c.Process.Suspicious
+
+	// CrowdSec dan Vault.
+	if v := e.get("CROWDSEC_LAPI_URL"); v != "" {
+		c.CrowdSec.LAPI = v
+	}
+	c.CrowdSec.APIKey = e.get("CROWDSEC_API_KEY")
+	if v, ok := e["CROWDSEC_IGNORE_ORIGINS"]; ok {
+		c.CrowdSec.IgnoreOrigins = splitList(v)
+	}
+	c.Vault.Addr = e.get("VAULT_ADDR")
+
+	// Sumber aktif.
+	available := map[string]bool{
+		"ssh":         h.exists(c.SSH.AuthLog),
+		"persistence": true,
+		"process":     h.exists("/proc/1"),
+		"listen":      h.exists("/proc/net/tcp"),
+		"weblog":      h.any(c.WebLog.Globs...),
+		"applog":      len(c.AppLog.Globs) > 0 && h.any(c.AppLog.Globs...),
+		"auditd":      h.exists(c.Audit.Log),
+		"crowdsec":    c.CrowdSec.APIKey != "",
+		"vault":       c.Vault.Addr != "",
+	}
+	sources, err := resolveList("SENTINEL_SOURCES", e.getOr("SENTINEL_SOURCES", "auto"), SourceNames, func() []string {
+		var out []string
+		for _, s := range SourceNames {
+			if available[s] {
+				out = append(out, s)
+			}
+		}
+		return out
+	})
+	if err != nil {
+		return err
+	}
+	cfg.Sources = sources
+	for _, s := range sources {
+		if !available[s] {
+			cfg.warn("sumber %s diaktifkan tetapi prasyaratnya tidak ditemukan di host", s)
+		}
+	}
+	on := func(name string) bool { return contains(sources, name) }
+	c.SSH.Enabled, c.Persistence.Enabled, c.Process.Enabled = on("ssh"), on("persistence"), on("process")
+	c.Listen.Enabled, c.WebLog.Enabled, c.AppLog.Enabled = on("listen"), on("weblog"), on("applog")
+	c.Audit.Enabled, c.CrowdSec.Enabled, c.Vault.Enabled = on("auditd"), on("crowdsec"), on("vault")
+
+	// Aturan.
+	for _, item := range e.list("SENTINEL_RULES") {
+		rule, sev, ok := strings.Cut(item, "=")
+		rule, sev = strings.TrimSpace(rule), strings.ToLower(strings.TrimSpace(sev))
+		if !ok || rule == "" || (sev != "off" && !severities[sev]) {
+			return fmt.Errorf("SENTINEL_RULES item %q must be rule=info|warn|critical|off", Clip(item, 60))
+		}
+		cfg.Rules.Severity[rule] = sev
+	}
+
+	// Saluran dan rute.
+	if email, err := e.EmailConfig(); err != nil {
+		return fmt.Errorf("email: %w", err)
+	} else if email != nil {
+		cfg.Notify.Channels = append(cfg.Notify.Channels, "email")
+	}
+	if _, _, ok, err := e.Telegram(); err != nil {
+		return fmt.Errorf("telegram: %w", err)
+	} else if ok {
+		cfg.Notify.Channels = append(cfg.Notify.Channels, "telegram")
+	}
+	cfg.Notify.Routes = map[string]Route{}
+	for sev, def := range map[string]string{"critical": "all", "warn": "all", "info": "digest"} {
+		key := "SENTINEL_ROUTE_" + strings.ToUpper(sev)
+		route, err := parseRoute(key, e.getOr(key, def), cfg.Notify.Channels)
+		if err != nil {
+			return err
+		}
+		cfg.Notify.Routes[sev] = route
+	}
+	if cfg.Notify.Cooldown, err = e.durationOr("SENTINEL_COOLDOWN", cfg.Notify.Cooldown); err != nil {
+		return err
+	}
+	if cfg.Notify.WarnDelay, err = e.durationOr("SENTINEL_WARN_DELAY", cfg.Notify.WarnDelay); err != nil {
+		return err
+	}
+	if cfg.Notify.DeadmanEvery, err = e.durationOr("SENTINEL_DEADMAN_EVERY", cfg.Notify.DeadmanEvery); err != nil {
+		return err
+	}
+	switch at := strings.ToLower(e.getOr("SENTINEL_DIGEST_AT", "07:00")); at {
+	case "off", "none", "-":
+		cfg.Notify.DigestHour = -1
+	default:
+		t, err := time.Parse("15:04", at)
+		if err != nil {
+			return errors.New("SENTINEL_DIGEST_AT must be HH:MM or off")
+		}
+		cfg.Notify.DigestHour, cfg.Notify.DigestMinute = t.Hour(), t.Minute()
+	}
+
+	cfg.Webhook.URL = e.get("WEBHOOK_URL")
+	cfg.Webhook.token = e["WEBHOOK_TOKEN"]
+	return nil
+}
+
+func (cfg Config) validate() error {
+	switch {
+	case strings.TrimSpace(cfg.StateDir) == "":
+		return errors.New("SENTINEL_STATE_DIR must not be empty")
+	case len(cfg.HostLabel) > 64:
+		return errors.New("SENTINEL_HOST_LABEL must be at most 64 characters")
+	case cfg.Notify.Cooldown < 0:
+		return errors.New("SENTINEL_COOLDOWN must not be negative")
+	case cfg.Notify.WarnDelay < 0 || cfg.Notify.WarnDelay > time.Hour:
+		return errors.New("SENTINEL_WARN_DELAY must be between 0 and 1h")
+	case cfg.Notify.DeadmanEvery < 10*time.Second:
+		return errors.New("SENTINEL_DEADMAN_EVERY must be at least 10s")
+	case cfg.Collectors.WebLog.ScanThreshold < 1 || cfg.Collectors.WebLog.EnumThreshold < 1:
+		return errors.New("WEBLOG thresholds must be positive")
+	}
+	if cfg.Webhook.Enabled() {
+		endpoint, err := url.Parse(cfg.Webhook.URL)
+		if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil ||
+			endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" {
+			return errors.New("WEBHOOK_URL must be an absolute HTTPS URL without credentials, a query, or a fragment")
+		}
+		if _, err := cfg.Webhook.ReadBearerToken(); err != nil {
+			return err
+		}
+	}
+	for _, w := range cfg.Collectors.Persistence.Watch {
+		if strings.TrimSpace(w.Glob) == "" || !severities[w.Severity] {
+			return errors.New("watch entries need a glob and severity info/warn/critical")
+		}
+		if _, err := filepath.Match(w.Glob, ""); err != nil {
+			return fmt.Errorf("watch glob %q is invalid", Clip(w.Glob, 80))
+		}
+	}
+	c := cfg.Collectors
+	for key, list := range map[string][]string{
+		"persistence ioc": c.Persistence.IOC, "WEB_EXEC_ALLOW": c.Process.Allow,
+		"IOC_WEB_PATHS": c.WebLog.IOC, "php allow": c.WebLog.PHPAllow,
+		"sensitive paths": c.WebLog.SensitiveOK, "WEBLOG_ADMIN_PATHS": c.WebLog.AdminAction,
+		"applog rce": c.AppLog.RCE,
+	} {
+		if _, err := CompileAll(list); err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+	}
+	for k, sev := range c.Audit.KeySeverity {
+		if !severities[sev] && sev != "ignore" && sev != "exec" {
+			return fmt.Errorf("audit key %q has invalid severity", Clip(k, 40))
+		}
+	}
+	if c.CrowdSec.Enabled {
+		if u, err := url.Parse(c.CrowdSec.LAPI); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			return errors.New("CROWDSEC_LAPI_URL must be an http(s) URL")
+		}
+		if c.CrowdSec.APIKey == "" {
+			return errors.New("CROWDSEC_API_KEY is required when the crowdsec source is enabled")
+		}
+	}
+	if c.Vault.Enabled {
+		if u, err := url.Parse(c.Vault.Addr); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return errors.New("VAULT_ADDR must be an http(s) URL")
+		}
+	}
+	return nil
+}
+
+// parseRoute mengubah "all", "telegram,email", "digest", atau "off".
+func parseRoute(key, raw string, channels []string) (Route, error) {
+	var r Route
+	for _, item := range splitList(strings.ToLower(raw)) {
+		switch item {
+		case "all":
+			r.Channels = append(r.Channels, channels...)
+		case "digest":
+			r.Digest = true
+		case "off", "none":
+		default:
+			if !contains(channels, item) {
+				return Route{}, fmt.Errorf("%s names channel %q that is not configured (fill TELEGRAM_* or SMTP_*)", key, Clip(item, 20))
+			}
+			r.Channels = append(r.Channels, item)
+		}
+	}
+	r.Channels = dedupe(r.Channels)
+	return r, nil
+}
+
+// resolveList memproses "auto", daftar nama, serta "+nama"/"-nama".
+func resolveList(key, raw string, valid []string, auto func() []string) ([]string, error) {
+	var out []string
+	for _, item := range splitList(strings.ToLower(raw)) {
+		switch {
+		case item == "auto":
+			out = append(out, auto()...)
+		case strings.HasPrefix(item, "-"):
+			name := strings.TrimPrefix(item, "-")
+			kept := out[:0]
+			for _, o := range out {
+				if o != name {
+					kept = append(kept, o)
+				}
+			}
+			out = kept
+		default:
+			name := strings.TrimPrefix(item, "+")
+			if !contains(valid, name) {
+				return nil, fmt.Errorf("%s: unknown name %q (valid: %s)", key, Clip(name, 30), strings.Join(valid, ","))
+			}
+			out = append(out, name)
+		}
+	}
+	// Urutan stabil sesuai daftar valid.
+	sorted := make([]string, 0, len(out))
+	for _, v := range valid {
+		if contains(out, v) {
+			sorted = append(sorted, v)
+		}
+	}
+	return sorted, nil
+}
+
+// pathWildcards mengizinkan query string setelah pola path.
+func pathWildcards(patterns []string) []string {
+	out := wildcardsToRegexps(patterns)
+	for i, re := range out {
+		out[i] = strings.TrimSuffix(re, "$") + `(\?.*)?$`
+	}
+	return out
+}
+
+func matchesAnyWildcard(patterns []string, s string) bool {
+	for _, p := range patterns {
+		if regexp.MustCompile(WildcardToRegexp(p)).MatchString(s) {
+			return true
+		}
+	}
+	return false
 }
 
 func relativeTo(dir, path string) string {
@@ -190,87 +601,6 @@ func relativeTo(dir, path string) string {
 		return path
 	}
 	return filepath.Join(dir, path)
-}
-
-func (cfg Config) validate() error {
-	switch {
-	case strings.TrimSpace(cfg.StateDir) == "":
-		return errors.New("state_dir must not be empty")
-	case cfg.HeartbeatEvery < time.Second:
-		return errors.New("heartbeat_every must be at least 1s")
-	case cfg.Spool.MaxBytes <= 0:
-		return errors.New("spool.max_bytes must be positive")
-	case cfg.Spool.MaxAge <= 0:
-		return errors.New("spool.max_age must be positive")
-	case cfg.Webhook.Timeout <= 0:
-		return errors.New("webhook.timeout must be positive")
-	case len(cfg.HostLabel) > 64:
-		return errors.New("host_label must be at most 64 characters")
-	}
-	if cfg.Webhook.Enabled() {
-		if strings.TrimSpace(cfg.Webhook.TokenFile) == "" {
-			return errors.New("webhook.token_file must not be empty")
-		}
-		endpoint, err := url.Parse(cfg.Webhook.URL)
-		if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil ||
-			endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" {
-			return errors.New("webhook.url must be an absolute HTTPS URL without credentials, a query, or a fragment")
-		}
-	}
-	n := cfg.Notify
-	switch {
-	case !severities[n.MinSeverity]:
-		return errors.New("notify.min_severity must be info, warn or critical")
-	case n.Cooldown < 0:
-		return errors.New("notify.cooldown must not be negative")
-	case n.DigestHour < -1 || n.DigestHour > 23:
-		return errors.New("notify.digest_hour must be -1 or 0-23")
-	case n.DeadmanEvery < 10*time.Second:
-		return errors.New("notify.deadman_every must be at least 10s")
-	case n.SendTimeout <= 0:
-		return errors.New("notify.send_timeout must be positive")
-	}
-	for rule, sev := range cfg.Rules.Severity {
-		if sev != "off" && !severities[sev] {
-			return fmt.Errorf("rules.severity %q must be info, warn, critical or off", rule)
-		}
-	}
-	c := cfg.Collectors
-	for name, every := range map[string]time.Duration{
-		"ssh": c.SSH.Every, "persistence": c.Persistence.Every, "process": c.Process.Every,
-		"listen": c.Listen.Every, "weblog": c.WebLog.Every, "applog": c.AppLog.Every, "vault": c.Vault.Every,
-	} {
-		if every < time.Second {
-			return fmt.Errorf("collectors.%s.every must be at least 1s", name)
-		}
-	}
-	for _, w := range c.Persistence.Watch {
-		if strings.TrimSpace(w.Glob) == "" || !severities[w.Severity] {
-			return errors.New("collectors.persistence.watch needs glob and severity info/warn/critical")
-		}
-		if _, err := filepath.Match(w.Glob, ""); err != nil {
-			return fmt.Errorf("collectors.persistence.watch glob %q is invalid", w.Glob)
-		}
-	}
-	for key, list := range map[string][]string{
-		"persistence.ioc": c.Persistence.IOC, "process.allow": c.Process.Allow,
-		"weblog.ioc": c.WebLog.IOC, "weblog.php_allow": c.WebLog.PHPAllow,
-		"weblog.sensitive_ok": c.WebLog.SensitiveOK, "weblog.admin_action": c.WebLog.AdminAction,
-		"applog.rce": c.AppLog.RCE,
-	} {
-		if _, err := CompileAll(list); err != nil {
-			return fmt.Errorf("collectors.%s: %w", key, err)
-		}
-	}
-	if c.WebLog.ScanThreshold < 1 || c.WebLog.EnumThreshold < 1 || c.AppLog.DecryptThreshold < 1 {
-		return errors.New("collector thresholds must be positive")
-	}
-	if c.Vault.Enabled {
-		if u, err := url.Parse(c.Vault.Addr); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return errors.New("collectors.vault.addr must be an http(s) URL")
-		}
-	}
-	return nil
 }
 
 // CompileAll mengompilasi daftar regex; pesan error tidak memuat isi pola panjang.
@@ -286,17 +616,41 @@ func CompileAll(patterns []string) ([]*regexp.Regexp, error) {
 	return out, nil
 }
 
-// ReadBearerToken returns the credential without including its contents in errors.
-func (webhook Webhook) ReadBearerToken() (string, error) {
-	data, err := readLimited(webhook.TokenFile, maxTokenSize)
-	if err != nil {
-		return "", fmt.Errorf("read webhook token file: %w", err)
+// Clip memotong string untuk pesan error.
+func Clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "…"
 	}
-	token := strings.TrimSpace(string(data))
-	if !bearerTokenPattern.MatchString(token) {
-		return "", errors.New("webhook token file must contain one bearer token")
+	return s
+}
+
+func splitList(raw string) []string {
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
 	}
-	return token, nil
+	return out
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+func dedupe(list []string) []string {
+	var out []string
+	for _, v := range list {
+		if !contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func readLimited(path string, limit int64) ([]byte, error) {
@@ -313,4 +667,37 @@ func readLimited(path string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("file exceeds %d bytes", limit)
 	}
 	return data, nil
+}
+
+func (e Env) getOr(key, def string) string {
+	if v := e.get(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func (e Env) list(key string) []string { return splitList(e.get(key)) }
+
+func (e Env) intOr(key string, def int) (int, error) {
+	v := e.get(key)
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a whole number", key)
+	}
+	return n, nil
+}
+
+func (e Env) durationOr(key string, def time.Duration) (time.Duration, error) {
+	v := e.get(key)
+	if v == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a duration such as 30s, 5m or 1h", key)
+	}
+	return d, nil
 }

@@ -17,6 +17,8 @@ const MaxMessageBytes = 16 * 1024
 type Message struct {
 	Sink string
 	Body []byte
+	// NotBefore menunda pengiriman (mis. alert warn dikumpulkan dulu). Nol = segera.
+	NotBefore time.Time
 }
 
 // DigestEntry menambah hitungan observasi info ke ringkasan harian.
@@ -80,8 +82,12 @@ func (q *Queue) Commit(ctx context.Context, b Batch, now time.Time) error {
 		if len(m.Body) > MaxMessageBytes {
 			return errors.New("notification exceeds outbox size limit")
 		}
+		next := now
+		if m.NotBefore.After(now) {
+			next = m.NotBefore
+		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO outbox (sink, body, queued_at, next_at) VALUES (?, ?, ?, ?)",
-			m.Sink, m.Body, now.UnixMilli(), now.UnixMilli()); err != nil {
+			m.Sink, m.Body, now.UnixMilli(), next.UnixMilli()); err != nil {
 			return err
 		}
 	}

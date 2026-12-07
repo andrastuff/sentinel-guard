@@ -66,7 +66,7 @@ func TestAlertsAreBatchedIntoOneMessage(t *testing.T) {
 		!strings.Contains(s.bodies[0], "TIDAK TEPERCAYA") {
 		t.Fatalf("alert message: %q\n%s", s.subjects[0], s.bodies[0])
 	}
-	if !strings.Contains(s.subjects[1], "DIGEST") || !strings.Contains(s.bodies[1], "ssh.login.known") {
+	if !strings.Contains(s.subjects[1], "RINGKASAN") || !strings.Contains(s.bodies[1], "ssh.login.known") {
 		t.Fatalf("digest message: %q", s.subjects[1])
 	}
 	if n, _ := DeliverOnce(context.Background(), q, s, time.UTC, time.Second, time.Now().Add(time.Hour)); n != 0 {

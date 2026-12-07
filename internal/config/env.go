@@ -9,11 +9,31 @@ import (
 	"strings"
 )
 
-const maxEnvSize = 16 * 1024
+const maxEnvSize = 64 * 1024
 
-// Env berisi kredensial sink dari file .env. Nilainya tidak pernah ditulis ke log
-// atau pesan error.
+// Env berisi isi file .env. Nilai rahasia tidak pernah ditulis ke log atau
+// pesan error.
 type Env map[string]string
+
+// resolveSecretFiles mengisi rahasia dari NAME_FILE (mis. LoadCredential systemd)
+// bila NAME kosong. Path relatif dihitung dari folder file .env.
+func (e Env) resolveSecretFiles(baseDir string) error {
+	for _, k := range Keys {
+		if !k.Secret || e.get(k.Name) != "" {
+			continue
+		}
+		path := e.get(k.Name + "_FILE")
+		if path == "" {
+			continue
+		}
+		data, err := readLimited(relativeTo(baseDir, path), maxTokenSize)
+		if err != nil {
+			return fmt.Errorf("read %s_FILE: %w", k.Name, err)
+		}
+		e[k.Name] = strings.TrimSpace(string(data))
+	}
+	return nil
+}
 
 // LoadEnv membaca file KEY=VALUE sederhana: komentar (#), baris kosong,
 // prefiks "export", dan nilai berkutip tunggal/ganda.

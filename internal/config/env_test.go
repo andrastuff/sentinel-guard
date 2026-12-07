@@ -1,8 +1,6 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -61,28 +59,4 @@ func TestEnvValidationDoesNotLeakSecrets(t *testing.T) {
 			t.Errorf("want %q without secret, got %q", tc.msg, got)
 		}
 	}
-}
-
-func TestWebhookOptionalAndEnvFileRelative(t *testing.T) {
-	path := writeFixture(t, "sentinel.toml", "host_label = \"web-01\"\nenv_file = \"sentinel.env\"\n[notify]\nmin_severity = \"critical\"\n")
-	if err := writeEnv(path, "SMTP_HOST=smtp.example.test\nSMTP_FROM=a@b.c\nSMTP_TO=c@d.e\n"); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Webhook.Enabled() || cfg.Env["SMTP_HOST"] != "smtp.example.test" || cfg.Notify.MinSeverity != "critical" {
-		t.Fatalf("cfg %+v", cfg)
-	}
-	if _, err := Load(writeFixture(t, "bad.toml", "[rules.severity]\n\"ssh.login.known\" = \"loud\"\n")); err == nil {
-		t.Fatal("invalid severity override accepted")
-	}
-	if _, err := Load(writeFixture(t, "bad2.toml", "[collectors.weblog]\nioc = [\"(\"]\n")); err == nil || strings.Contains(err.Error(), "(") {
-		t.Fatalf("invalid regex: %v", err)
-	}
-}
-
-func writeEnv(tomlPath, content string) error {
-	return os.WriteFile(filepath.Join(filepath.Dir(tomlPath), "sentinel.env"), []byte(content), 0600)
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/andrastuff/sentinel-guard/internal/collector"
 	"github.com/andrastuff/sentinel-guard/internal/config"
 	"github.com/andrastuff/sentinel-guard/internal/event"
+	"github.com/andrastuff/sentinel-guard/internal/rules"
 	"github.com/andrastuff/sentinel-guard/internal/sink"
 )
 
@@ -17,11 +18,22 @@ import (
 func BuildCollectors(cfg config.Config) ([]collector.Collector, error) {
 	c := cfg.Collectors
 	var out []collector.Collector
+	compile := func(lists ...[]string) ([][]*regexp.Regexp, error) {
+		res := make([][]*regexp.Regexp, len(lists))
+		for i, l := range lists {
+			re, err := config.CompileAll(l)
+			if err != nil {
+				return nil, err
+			}
+			res[i] = re
+		}
+		return res, nil
+	}
 	if c.SSH.Enabled {
 		out = append(out, &collector.SSH{AuthLog: c.SSH.AuthLog, KnownKeysFile: c.SSH.KnownKeysFile, Interval: c.SSH.Every})
 	}
 	if c.Persistence.Enabled {
-		ioc, err := config.CompileAll(c.Persistence.IOC)
+		re, err := compile(c.Persistence.IOC)
 		if err != nil {
 			return nil, err
 		}
@@ -29,44 +41,47 @@ func BuildCollectors(cfg config.Config) ([]collector.Collector, error) {
 		for _, w := range c.Persistence.Watch {
 			watch = append(watch, collector.WatchRule{Glob: w.Glob, Severity: event.Severity(w.Severity), ScanIOC: w.ScanIOC})
 		}
-		out = append(out, &collector.Persistence{Watch: watch, IOC: ioc, KnownKeysFile: c.SSH.KnownKeysFile, Interval: c.Persistence.Every})
+		out = append(out, &collector.Persistence{Watch: watch, IOC: re[0], KnownKeysFile: c.SSH.KnownKeysFile, Interval: c.Persistence.Every})
 	}
 	if c.Process.Enabled {
-		allow, err := config.CompileAll(c.Process.Allow)
+		re, err := compile(c.Process.Allow)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, &collector.Process{ProcRoot: c.Process.ProcRoot, WatchUsers: c.Process.WatchUsers,
-			Allow: allow, TmpDirs: c.Process.TmpDirs, Interval: c.Process.Every})
+			Allow: re[0], Suspicious: c.Process.Suspicious, TmpDirs: c.Process.TmpDirs, Interval: c.Process.Every})
 	}
 	if c.Listen.Enabled {
 		out = append(out, &collector.Listen{ProcRoot: c.Listen.ProcRoot, Interval: c.Listen.Every})
 	}
 	if c.WebLog.Enabled {
 		w := c.WebLog
-		lists := make([][]string, 0, 4)
-		lists = append(lists, w.IOC, w.PHPAllow, w.SensitiveOK, w.AdminAction)
-		compiled := make([][]*regexp.Regexp, len(lists))
-		for i, l := range lists {
-			re, err := config.CompileAll(l)
-			if err != nil {
-				return nil, err
-			}
-			compiled[i] = re
-		}
-		ignore := map[string]bool{}
-		for _, ip := range w.IgnoreIPs {
-			ignore[strings.TrimSpace(ip)] = true
-		}
-		out = append(out, &collector.WebLog{Globs: w.Globs, IOC: compiled[0], PHPAllow: compiled[1], SensitiveOK: compiled[2],
-			AdminAction: compiled[3], ScanThreshold: w.ScanThreshold, EnumThreshold: w.EnumThreshold, IgnoreIPs: ignore, Interval: w.Every})
-	}
-	if c.AppLog.Enabled {
-		rce, err := config.CompileAll(c.AppLog.RCE)
+		re, err := compile(w.IOC, w.PHPAllow, w.SensitiveOK, w.AdminAction)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, &collector.AppLog{Globs: c.AppLog.Globs, RCE: rce, DecryptThreshold: c.AppLog.DecryptThreshold, Interval: c.AppLog.Every})
+		out = append(out, &collector.WebLog{Globs: w.Globs, IOC: re[0], PHPAllow: re[1], SensitiveOK: re[2], AdminAction: re[3],
+			ScanThreshold: w.ScanThreshold, EnumThreshold: w.EnumThreshold, IgnoreIPs: set(w.IgnoreIPs), TrustedIPs: set(w.TrustedIPs),
+			PHPExec: w.PHPExec, Interval: w.Every})
+	}
+	if c.AppLog.Enabled {
+		re, err := compile(c.AppLog.RCE)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &collector.AppLog{Globs: c.AppLog.Globs, RCE: re[0], DecryptThreshold: c.AppLog.DecryptThreshold, Interval: c.AppLog.Every})
+	}
+	if c.Audit.Enabled {
+		re, err := compile(c.Audit.Allow)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &collector.Audit{Log: c.Audit.Log, KeySeverity: c.Audit.KeySeverity, WebUsers: c.Audit.WebUsers,
+			Allow: re[0], Suspicious: c.Audit.Suspicious, Interval: c.Audit.Every})
+	}
+	if c.CrowdSec.Enabled {
+		out = append(out, &collector.CrowdSec{LAPI: c.CrowdSec.LAPI, APIKey: c.CrowdSec.APIKey,
+			IgnoreOrigins: c.CrowdSec.IgnoreOrigins, Interval: c.CrowdSec.Every})
 	}
 	if c.Vault.Enabled {
 		out = append(out, &collector.Vault{Addr: c.Vault.Addr, Interval: c.Vault.Every, Client: &http.Client{Timeout: 5 * time.Second}})
@@ -74,7 +89,7 @@ func BuildCollectors(cfg config.Config) ([]collector.Collector, error) {
 	return out, nil
 }
 
-// BuildSenders membuat sink manusia yang aktif menurut file .env.
+// BuildSenders membuat saluran manusia yang terkonfigurasi.
 func BuildSenders(cfg config.Config) ([]sink.Sender, error) {
 	var out []sink.Sender
 	email, err := cfg.Env.EmailConfig()
@@ -92,4 +107,26 @@ func BuildSenders(cfg config.Config) ([]sink.Sender, error) {
 		out = append(out, sink.NewTelegram(token, chat, "", nil))
 	}
 	return out, nil
+}
+
+// BuildEngine membuat mesin aturan dari konfigurasi.
+func BuildEngine(cfg config.Config, bootID string) *rules.Engine {
+	routes := map[event.Severity]rules.Route{}
+	for sev, r := range cfg.Notify.Routes {
+		routes[event.Severity(sev)] = rules.Route{Channels: r.Channels, Digest: r.Digest}
+	}
+	return &rules.Engine{
+		Host: cfg.HostLabel, BootID: bootID, Routes: routes, WarnDelay: cfg.Notify.WarnDelay,
+		Cooldown: cfg.Notify.Cooldown, Overrides: cfg.Rules.Severity, Silenced: SilenceReader(cfg.StateDir),
+	}
+}
+
+func set(list []string) map[string]bool {
+	m := map[string]bool{}
+	for _, v := range list {
+		if v = strings.TrimSpace(v); v != "" {
+			m[v] = true
+		}
+	}
+	return m
 }
