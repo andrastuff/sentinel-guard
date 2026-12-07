@@ -6,7 +6,7 @@ import (
 )
 
 func TestLoadEnvAndEmail(t *testing.T) {
-	path := writeFixture(t, "sentinel.env", `# komentar
+	path := writeFixture(t, "sentinel.conf", `# komentar
 export SMTP_HOST=smtp.example.test
 SMTP_PORT="465"
 SMTP_TLS=tls

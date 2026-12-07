@@ -30,7 +30,7 @@ func TestSetEnvValueRoundTrip(t *testing.T) {
 	if !strings.Contains(content, "# komentar\n") || !strings.Contains(content, "# SMTP_TO=contoh\n") || strings.Contains(content, "lama@") {
 		t.Fatalf("comments must stay, old value replaced:\n%s", content)
 	}
-	path := filepath.Join(t.TempDir(), "sentinel.env")
+	path := filepath.Join(t.TempDir(), "sentinel.conf")
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -56,9 +56,9 @@ func TestRenderGuide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Path = "/etc/sentinel-guard/sentinel.env"
+	cfg.Path = "/etc/sentinel-guard/sentinel.conf"
 	g := RenderGuide(cfg, "test", time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC), sentinelguard.Readme)
-	for _, want := range []string{"/etc/sentinel-guard/sentinel.env", "BELUM ADA", "## Instalasi", "git clone",
+	for _, want := range []string{"/etc/sentinel-guard/sentinel.conf", "BELUM ADA", "## Instalasi", "git clone",
 		"systemctl restart sentinel-guard", "sentinel silence 30m", "sentinel set SMTP_PASSWORD", "sentinel uninstall"} {
 		if !strings.Contains(g, want) {
 			t.Errorf("guide missing %q", want)
@@ -92,7 +92,7 @@ func TestRenderEnvKeepsValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "sentinel.env")
+	path := filepath.Join(t.TempDir(), "sentinel.conf")
 	if err := os.WriteFile(path, []byte(RenderEnv(cfg, values)), 0600); err != nil {
 		t.Fatal(err)
 	}

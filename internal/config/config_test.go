@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -60,7 +61,7 @@ func noEnv(string) (string, bool) { return "", false }
 
 func load(t *testing.T, h Host, body string) (Config, error) {
 	t.Helper()
-	return LoadWith(writeFixture(t, "sentinel.env", body), h, noEnv)
+	return LoadWith(writeFixture(t, "sentinel.conf", body), h, noEnv)
 }
 
 func TestAutoDetectsStackAndSources(t *testing.T) {
@@ -94,7 +95,7 @@ func TestAutoDetectsStackAndSources(t *testing.T) {
 	if strings.Join(r["critical"].Channels, ",") != "telegram" || !r["info"].Digest || len(r["info"].Channels) != 0 {
 		t.Fatalf("routes %+v", r)
 	}
-	if cfg.Notify.DigestHour != 7 || cfg.Notify.WarnDelay != 2*time.Minute {
+	if cfg.Notify.DigestHour != 7 || cfg.Notify.WarnDelay != 5*time.Minute {
 		t.Fatalf("notify %+v", cfg.Notify)
 	}
 	if want := filepath.Join(filepath.Dir(cfg.Path), "known_keys.txt"); c.SSH.KnownKeysFile != want {
@@ -157,7 +158,7 @@ func TestEnvironmentOverridesFile(t *testing.T) {
 		}
 		return "", false
 	}
-	cfg, err := LoadWith(writeFixture(t, "sentinel.env", "SENTINEL_HOST_LABEL=from-file\n"), h, lookup)
+	cfg, err := LoadWith(writeFixture(t, "sentinel.conf", "SENTINEL_HOST_LABEL=from-file\n"), h, lookup)
 	if err != nil || cfg.HostLabel != "from-env" {
 		t.Fatalf("%v %s", err, cfg.HostLabel)
 	}
@@ -263,17 +264,73 @@ func TestModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if def.Mode != "medium" || def.Notify.WarnDelay != 2*time.Minute || len(def.Notify.Routes["warn"].Channels) != 1 {
+	if def.Mode != "medium" || def.Notify.WarnDelay != 5*time.Minute || len(def.Notify.Routes["warn"].Channels) != 1 {
 		t.Fatalf("medium %+v", def.Notify)
 	}
 	high, err := load(t, fakeHost(t), "SENTINEL_MODE=high\nSENTINEL_COOLDOWN=10m\nSENTINEL_RULES=ssh.login.known=info\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if high.Notify.Cooldown != 10*time.Minute || high.Notify.WarnDelay != 30*time.Second || high.Rules.Severity["ssh.login.known"] != "info" {
+	if high.Notify.Cooldown != 10*time.Minute || high.Notify.WarnDelay != time.Minute || high.Rules.Severity["ssh.login.known"] != "info" {
 		t.Fatalf("explicit values must win over mode: %+v %v", high.Notify, high.Rules.Severity)
 	}
 	if _, err := load(t, fakeHost(t), "SENTINEL_MODE=extreme\n"); err == nil {
 		t.Fatal("unknown mode accepted")
+	}
+}
+
+func TestRulesConf(t *testing.T) {
+	h := fakeHost(t)
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "sentinel.conf")
+	if err := os.WriteFile(conf, []byte("TELEGRAM_BOT_TOKEN=t\nTELEGRAM_CHAT_ID=1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// bawaan tanpa rules.conf: login SSH tim realtime
+	cfg, err := LoadWith(conf, h, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Rules.Realtime["ssh.login.known"] || len(cfg.Rules.Severity) != 0 {
+		t.Fatalf("defaults: %v %v", cfg.Rules.Realtime, cfg.Rules.Severity)
+	}
+	// render, lalu pengguna mematikan web.scan, menaikkan network.listen_new, dan mematikan realtime login
+	text := RenderRules(nil)
+	text = strings.Replace(text, "\nweb.scan ", "\n#web.scan ", 1)
+	text = regexp.MustCompile(`(?m)^network\.listen_new\s+warn$`).ReplaceAllString(text, "network.listen_new critical")
+	text = regexp.MustCompile(`(?m)^(ssh\.login\.known\s+info)\s+realtime$`).ReplaceAllString(text, "$1")
+	if err := os.WriteFile(filepath.Join(dir, RulesName), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadWith(conf, h, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.Rules.Severity
+	if s["web.scan"] != "off" || s["network.listen_new"] != "critical" || cfg.Rules.Realtime["ssh.login.known"] {
+		t.Fatalf("rules.conf not applied: %v %v", s, cfg.Rules.Realtime)
+	}
+	if _, set := s["web.sensitive_ok"]; set {
+		t.Fatal("unchanged/auto rules must not become overrides (keeps internal-IP demotion)")
+	}
+	// pilihan pengguna bertahan saat file dibuat ulang
+	parsed, err := ParseRules(filepath.Join(dir, RulesName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := RenderRules(parsed)
+	path2 := filepath.Join(t.TempDir(), RulesName)
+	if err := os.WriteFile(path2, []byte(again), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reparsed, err := ParseRules(path2)
+	if err != nil || !reflect.DeepEqual(parsed, reparsed) || RenderRules(reparsed) != again {
+		t.Fatal("re-render must keep user choices and be stable")
+	}
+	if err := os.WriteFile(filepath.Join(dir, RulesName), []byte("web.scan loud\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadWith(conf, h, noEnv); err == nil {
+		t.Fatal("invalid rules.conf must be rejected")
 	}
 }

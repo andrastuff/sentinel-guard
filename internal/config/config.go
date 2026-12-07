@@ -18,7 +18,12 @@ import (
 )
 
 const (
-	DefaultPath  = "/etc/sentinel-guard/sentinel.env"
+	DefaultPath = "/etc/sentinel-guard/sentinel.conf"
+	// LegacyPath adalah nama lama: dibaca bila sentinel.conf belum ada,
+	// dan diganti namanya oleh sentinel install.
+	LegacyPath = "/etc/sentinel-guard/sentinel.conf"
+	// RulesName adalah daftar aturan di folder yang sama dengan sentinel.conf.
+	RulesName    = "rules.conf"
 	maxTokenSize = 4096
 )
 
@@ -91,6 +96,10 @@ type Notify struct {
 type Rules struct {
 	// Severity menimpa severity bawaan per rule_id. Nilai "off" mematikan rule.
 	Severity map[string]string
+	// Realtime: aturan yang dikirim saat itu juga di mode apa pun.
+	Realtime map[string]bool
+	// File adalah lokasi rules.conf (boleh belum ada: bawaan katalog dipakai).
+	File string
 }
 
 type Collectors struct {
@@ -197,7 +206,19 @@ var severities = map[string]bool{"info": true, "warn": true, "critical": true}
 // Load membaca file .env (path kosong = hanya environment proses) dan
 // mendeteksi host yang sedang berjalan.
 func Load(path string) (Config, error) {
-	return LoadWith(path, RealHost(), os.LookupEnv)
+	return LoadWith(ResolvePath(path), RealHost(), os.LookupEnv)
+}
+
+// ResolvePath memakai nama lama sentinel.env bila sentinel.conf bawaan belum ada.
+func ResolvePath(path string) string {
+	if path == DefaultPath {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			if _, err := os.Stat(LegacyPath); err == nil {
+				return LegacyPath
+			}
+		}
+	}
+	return path
 }
 
 // LoadWith dipakai test: host dan environment bisa diganti.
@@ -418,6 +439,18 @@ func (cfg *Config) fromEnv(h Host, baseDir string) error {
 	for rule, sev := range modeRules(e.get("SENTINEL_MODE")) {
 		cfg.Rules.Severity[rule] = sev
 	}
+	var fileRules map[string]RuleSetting
+	if cfg.Path != "" {
+		cfg.Rules.File = filepath.Join(baseDir, RulesName)
+		parsed, err := ParseRules(cfg.Rules.File)
+		switch {
+		case err == nil:
+			fileRules = parsed
+		case !os.IsNotExist(err):
+			return err
+		}
+	}
+	applyRules(&cfg.Rules, fileRules)
 	for _, item := range e.list("SENTINEL_RULES") {
 		rule, sev, ok := strings.Cut(item, "=")
 		rule, sev = strings.TrimSpace(rule), strings.ToLower(strings.TrimSpace(sev))

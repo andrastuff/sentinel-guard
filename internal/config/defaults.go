@@ -29,7 +29,7 @@ func Defaults() Config {
 			Cooldown: 15 * time.Minute, DigestHour: 7, WarnDelay: 2 * time.Minute,
 			DeadmanEvery: 5 * time.Minute, SendTimeout: 20 * time.Second,
 		},
-		Rules: Rules{Severity: map[string]string{}},
+		Rules: Rules{Severity: map[string]string{}, Realtime: map[string]bool{}},
 		Collectors: Collectors{
 			SSH: SSH{Every: 5 * time.Second, AuthLog: "/var/log/auth.log"},
 			Persistence: Persistence{

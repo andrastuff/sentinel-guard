@@ -28,9 +28,9 @@ const usage = `Sentinel Guard ` + version + ` — agen keamanan host Linux
 Pemasangan:
   sentinel install     [-audit-rules] [-no-start]   pasang/upgrade: program, service, konfigurasi, PANDUAN.md
   sentinel uninstall   [-purge]                     copot (-purge: termasuk konfigurasi dan data)
-  sentinel set         KEY=nilai... | KEY           ubah sentinel.env (KEY saja = rahasia, diminta tanpa tampil)
+  sentinel set         KEY=nilai... | KEY           ubah sentinel.conf (KEY saja = rahasia, diminta tanpa tampil)
   sentinel init        [-config path] [-force] [-crowdsec=false] [-audit-rules]
-                       deteksi host, tulis sentinel.env + known_keys.txt
+                       deteksi host, tulis sentinel.conf + known_keys.txt
   sentinel keys        [-config path]                 daftar key SSH di host (dikenal/BELUM)
   sentinel keys        [-config path] add <fingerprint>...|all    tambah key tim
   sentinel keys        [-config path] remove <fingerprint>...     hapus key dari daftar
@@ -105,7 +105,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 func withConfig(name string, args []string, stdout, stderr io.Writer, fn func(config.Config, *flag.FlagSet) int) int {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	path := fs.String("config", config.DefaultPath, "file sentinel.env")
+	path := fs.String("config", config.DefaultPath, "file sentinel.conf")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -155,6 +155,22 @@ func doctor(cfg config.Config, stdout io.Writer) int {
 	fmt.Fprintln(stdout, "Konfigurasi valid:", cfg.Path)
 	row("host", fmt.Sprintf("%s  (zona waktu %s)", cfg.HostLabel, cfg.Location))
 	row("mode", cfg.Mode+" ("+config.Modes[cfg.Mode].Summary+")")
+	off, rt := 0, 0
+	for _, s := range cfg.Rules.Severity {
+		if s == "off" {
+			off++
+		}
+	}
+	for _, on := range cfg.Rules.Realtime {
+		if on {
+			rt++
+		}
+	}
+	rulesFile := cfg.Rules.File
+	if _, err := os.Stat(rulesFile); err != nil {
+		rulesFile = "bawaan (" + config.RulesName + " belum ada; dibuat oleh sentinel install)"
+	}
+	row("aturan", fmt.Sprintf("%s: %d dimatikan, %d realtime selain critical", rulesFile, off, rt))
 	row("profil", strings.Join(cfg.Profiles, ","))
 	row("sumber", orNone(names))
 	row("user web", orNone(cfg.Collectors.Process.WatchUsers))
@@ -235,7 +251,7 @@ func orNone(s []string) string {
 func cmdScanOnce(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("scan-once", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	path := fs.String("config", config.DefaultPath, "file sentinel.env")
+	path := fs.String("config", config.DefaultPath, "file sentinel.conf")
 	fromStart := fs.Bool("from-start", false, "baca log dari awal file (uji aturan pada log lama)")
 	only := fs.String("only", "", "hanya sumber ini (dipisah koma)")
 	summary := fs.Bool("summary", false, "ringkas: berapa pesan yang akan dikirim, bukan JSON per temuan")

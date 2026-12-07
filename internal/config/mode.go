@@ -17,13 +17,12 @@ type Mode struct {
 
 // Modes: low (tenang), medium (bawaan), high (ketat).
 var Modes = map[string]Mode{
-	"low": {Name: "low", Summary: "tenang: hanya critical yang dikirim langsung; warn dan info masuk ringkasan harian",
+	"low": {Name: "low", Summary: "tenang: warn dan info hanya di ringkasan harian; kejadian berulang dirangkum tiap 60 menit",
 		RouteWarn: "digest", WarnDelay: 2 * time.Minute, Cooldown: time.Hour},
-	"medium": {Name: "medium", Summary: "seimbang: critical segera, warn digabung tiap 2 menit, info di ringkasan harian",
-		RouteWarn: "all", WarnDelay: 2 * time.Minute, Cooldown: 15 * time.Minute},
-	"high": {Name: "high", Summary: "ketat: critical dan warn segera, kejadian berulang dilaporkan lebih sering, setiap login SSH tim dikirim",
-		RouteWarn: "all", WarnDelay: 30 * time.Second, Cooldown: 5 * time.Minute,
-		Rules: map[string]string{"ssh.login.known": "warn"}},
+	"medium": {Name: "medium", Summary: "seimbang: warn digabung tiap 5 menit; kejadian berulang dirangkum tiap 30 menit",
+		RouteWarn: "all", WarnDelay: 5 * time.Minute, Cooldown: 30 * time.Minute},
+	"high": {Name: "high", Summary: "ketat: warn dikirim dalam 1 menit; kejadian berulang dirangkum tiap 10 menit",
+		RouteWarn: "all", WarnDelay: time.Minute, Cooldown: 10 * time.Minute},
 }
 
 // ModeNames dalam urutan tampil.

@@ -1,6 +1,6 @@
 # Katalog deteksi
 
-Revisi 2026-12-07. Aturan diturunkan dari insiden nyata pada server aplikasi web produksi (Nov–Des 2026). Severity bawaan bisa ditimpa per host lewat `SENTINEL_RULES=rule=info|warn|critical|off`.
+Revisi 2026-12-07. Aturan diturunkan dari insiden nyata pada server aplikasi web produksi (Nov–Des 2026). Tingkat tiap aturan, tanda `realtime`, dan aturan yang dimatikan diatur per host di `/etc/sentinel-guard/rules.conf` (`<aturan> <critical|warn|info|auto> [realtime]`, `#` di awal = mati).
 
 ## SSH, file, proses, jaringan
 | rule_id | Sumber | Severity | Memicu bila | Pelajaran dari insiden |
@@ -62,10 +62,11 @@ Keputusan dari blocklist komunitas (`CROWDSEC_IGNORE_ORIGINS`, bawaan `CAPI,list
 
 ## Perilaku notifikasi
 - **Rute** per severity: `SENTINEL_ROUTE_CRITICAL/WARN/INFO` (`all`, `telegram`, `email`, `digest`). Bawaan: critical dan warn ke semua saluran, info hanya ke ringkasan.
-- **Critical** dikirim segera. **Warn** ditahan `SENTINEL_WARN_DELAY` (mode medium: 2m) agar beberapa temuan menjadi satu pesan bernomor.
-- **Penggabungan**: kunci sama dalam `SENTINEL_COOLDOWN` (mode medium: 15m) tidak dikirim ulang. Saat jendela berakhir, satu pesan "Masih berlangsung (+N)" berisi jumlah, rentang waktu, dan IP teratas.
+- **Critical** dan aturan **realtime** (bawaan: `ssh.login.known`, `web.admin_action`) dikirim saat itu juga ke semua saluran, di mode apa pun dan juga saat mode senyap.
+- **Warn** dikumpulkan per jendela jam tetap `SENTINEL_WARN_DELAY` (mode medium: 5m; low: ke ringkasan; high: 1m), jadi paling banyak satu pesan warn per jendela.
+- **Penggabungan**: kunci sama dalam `SENTINEL_COOLDOWN` (mode medium: 30m; low: 60m; high: 10m) tidak dikirim ulang. Saat jendela berakhir, satu pesan "Masih berlangsung (+N)" berisi jumlah, rentang waktu, dan IP teratas.
 - **Ringkasan harian** jam `SENTINEL_DIGEST_AT` (zona `SENTINEL_TZ`): semua kejadian 24 jam, dikelompokkan per severity.
-- **Mode senyap** (`sentinel silence 30m`): hanya critical yang dikirim (ditandai), sisanya masuk ringkasan.
+- **Mode senyap** (`sentinel silence 30m`): hanya critical dan realtime yang dikirim (ditandai), sisanya masuk ringkasan.
 - Gagal kirim → dicoba ulang (30 detik, lalu dua kali lipat hingga 30 menit), bertahan saat restart (SQLite).
 - **Dead-man**: ping `DEADMAN_URL` tiap `SENTINEL_DEADMAN_EVERY`; `/fail` bila ada sumber error.
 

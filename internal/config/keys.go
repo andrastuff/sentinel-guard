@@ -1,7 +1,7 @@
 package config
 
 // Key mendokumentasikan satu variabel konfigurasi. Daftar ini satu-satunya
-// sumber kebenaran: dipakai untuk membuat sentinel.env (init), memeriksa salah
+// sumber kebenaran: dipakai untuk membuat sentinel.conf (init), memeriksa salah
 // ketik (doctor), dan mengizinkan override lewat environment proses.
 type Key struct {
 	Name    string
@@ -11,7 +11,7 @@ type Key struct {
 	Group   string
 }
 
-// Keys berurutan sesuai tampilan di sentinel.env.
+// Keys berurutan sesuai tampilan di sentinel.conf.
 var Keys = []Key{
 	{Group: "Identitas", Name: "SENTINEL_HOST_LABEL", Help: "Nama host di pesan alert. Kosong = hostname."},
 	{Group: "Identitas", Name: "SENTINEL_TZ", Default: "", Help: "Zona waktu pesan dan ringkasan, mis. Asia/Jakarta. Kosong = zona waktu host."},
@@ -19,9 +19,9 @@ var Keys = []Key{
 
 	{Group: "Deteksi", Name: "SENTINEL_PROFILES", Default: "auto", Help: "Stack yang dipantau: auto, atau daftar linux,nginx,apache,php,laravel,node,python,java,docker. \"auto,-php\" membuang satu profil."},
 	{Group: "Deteksi", Name: "SENTINEL_SOURCES", Default: "auto", Help: "Sumber aktif: auto, atau daftar ssh,persistence,process,listen,weblog,applog,auditd,crowdsec,vault. \"auto,-listen\" mematikan satu sumber."},
-	{Group: "Deteksi", Name: "SENTINEL_RULES", Help: "Ubah severity per aturan: rule=info|warn|critical|off, dipisah koma. Contoh: ssh.login.known=warn,web.scan=off"},
+	{Group: "Deteksi", Name: "SENTINEL_RULES", Help: "Sebaiknya kosong: atur aturan di rules.conf (satu aturan per baris, # untuk mematikan). Diisi = menimpa rules.conf, format rule=info|warn|critical|off dipisah koma."},
 
-	{Group: "Mode", Name: "SENTINEL_MODE", Default: "medium", Help: "Kepekaan. low = tenang: hanya critical dikirim langsung, warn dan info masuk ringkasan harian. medium = seimbang (bawaan): critical segera, warn digabung tiap 2 menit. high = ketat: critical dan warn segera, kejadian berulang dilaporkan tiap 5 menit, setiap login SSH tim dikirim."},
+	{Group: "Mode", Name: "SENTINEL_MODE", Default: "medium", Help: "Seberapa sering pesan dikirim. Critical dan aturan realtime (mis. login SSH) SELALU langsung dikirim di mode apa pun. low = warn hanya di ringkasan harian, kejadian berulang dirangkum tiap 60 menit. medium (bawaan) = warn digabung tiap 5 menit, berulang dirangkum tiap 30 menit. high = warn dalam 1 menit, berulang dirangkum tiap 10 menit."},
 	{Group: "Rute dan ringkasan", Name: "SENTINEL_ROUTE_CRITICAL", Help: "Kosong = ikut mode. Saluran untuk critical: all, email, telegram, digest (gabungan dipisah koma)."},
 	{Group: "Rute dan ringkasan", Name: "SENTINEL_ROUTE_WARN", Help: "Kosong = ikut mode. Saluran untuk warn."},
 	{Group: "Rute dan ringkasan", Name: "SENTINEL_ROUTE_INFO", Help: "Kosong = ikut mode (ringkasan harian). Saluran untuk info."},

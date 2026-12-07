@@ -118,6 +118,7 @@ func BuildEngine(cfg config.Config, bootID string) *rules.Engine {
 	return &rules.Engine{
 		Host: cfg.HostLabel, BootID: bootID, Routes: routes, WarnDelay: cfg.Notify.WarnDelay,
 		Cooldown: cfg.Notify.Cooldown, Overrides: cfg.Rules.Severity, Silenced: SilenceReader(cfg.StateDir),
+		Realtime: cfg.Rules.Realtime, AllChannels: cfg.Notify.Channels,
 	}
 }
 

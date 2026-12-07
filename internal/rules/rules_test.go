@@ -2,6 +2,7 @@ package rules
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +100,7 @@ func TestRoutesOverridesAndWarnDelay(t *testing.T) {
 	if len(b.Events) != 2 || len(b.Digest) != 2 {
 		t.Fatalf("off drops the rule entirely, others are counted for the digest: %+v", b)
 	}
-	if len(b.Outbox) != 1 || b.Outbox[0].Sink != "telegram" || !b.Outbox[0].NotBefore.Equal(now.Add(2*time.Minute)) {
+	if len(b.Outbox) != 1 || b.Outbox[0].Sink != "telegram" || !b.Outbox[0].NotBefore.Equal(now.Truncate(2*time.Minute).Add(2*time.Minute)) {
 		t.Fatalf("warn is delayed for batching: %+v", b.Outbox)
 	}
 }
@@ -127,5 +128,51 @@ func TestOversizedAttributesAreTruncated(t *testing.T) {
 	b, err := e.Decide([]collector.Observation{o}, time.Now())
 	if err != nil || b.Events[0].Attributes["blob"] != nil || len(b.Outbox[0].Body) > spool.MaxMessageBytes {
 		t.Fatalf("oversized attributes must be dropped: %v", err)
+	}
+}
+
+func TestRealtimeBypassesRoutesDelayAndSilence(t *testing.T) {
+	e := engine("email")
+	e.Routes[event.Info] = Route{Digest: true} // info biasanya hanya ringkasan
+	e.Realtime = map[string]bool{"ssh.login.known": true, "web.admin_action": true}
+	e.AllChannels = []string{"email"}
+	e.Silenced = func(time.Time) (Silence, bool) { return Silence{Reason: "deploy"}, true }
+	now := time.Now()
+	b, _ := e.Decide([]collector.Observation{
+		obs("ssh.login.known", event.Info, "dev|203.0.113.5|SHA256:x", ""),
+		obs("web.admin_action", event.Warn, "admin", ""),
+		obs("web.scan", event.Warn, "scan", ""),
+	}, now)
+	if len(b.Outbox) != 2 {
+		t.Fatalf("login + admin action sent immediately even when silenced, scan held: %+v", b.Outbox)
+	}
+	for _, m := range b.Outbox {
+		if !m.NotBefore.IsZero() {
+			t.Fatalf("realtime must not be delayed: %+v", m)
+		}
+	}
+	// pengulangan login dalam jendela digabung; rollup-nya ikut tingkat asli (info = ringkasan)
+	b, _ = e.Decide([]collector.Observation{obs("ssh.login.known", event.Info, "dev|203.0.113.5|SHA256:x", "")}, now.Add(time.Minute))
+	if len(b.Outbox) != 0 {
+		t.Fatal("repeat login within window is folded")
+	}
+	if b, _ = e.Tick(now.Add(e.Cooldown + time.Minute)); len(b.Outbox) != 0 {
+		t.Fatalf("info rollup goes to the digest only: %+v", b.Outbox)
+	}
+}
+
+func TestWarnWindowsAreAligned(t *testing.T) {
+	e := engine("email")
+	e.WarnDelay = 5 * time.Minute
+	base := time.Date(2026, 12, 8, 10, 0, 30, 0, time.UTC)
+	var due []time.Time
+	for i, at := range []time.Duration{0, 90 * time.Second, 3 * time.Minute} {
+		b, _ := e.Decide([]collector.Observation{obs("web.scan", event.Warn, fmt.Sprint("k", i), "")}, base.Add(at))
+		due = append(due, b.Outbox[0].NotBefore)
+	}
+	for _, d := range due {
+		if !d.Equal(time.Date(2026, 12, 8, 10, 5, 0, 0, time.UTC)) {
+			t.Fatalf("warns in one window share one send time: %v", due)
+		}
 	}
 }

@@ -1,4 +1,4 @@
-// Package setup membantu pemasangan: membuat sentinel.env dari hasil deteksi,
+// Package setup membantu pemasangan: membuat sentinel.conf dari hasil deteksi,
 // mendaftar key SSH yang ada di host, dan membuat aturan auditd generik.
 // Semua fungsi di sini dipanggil dari perintah sentinel init/keys, bukan dari agen.
 package setup
@@ -16,7 +16,7 @@ import (
 	"github.com/andrastuff/sentinel-guard/internal/config"
 )
 
-// RenderEnv membuat isi sentinel.env: semua variabel dengan penjelasan terbaru dan
+// RenderEnv membuat isi sentinel.conf: semua variabel dengan penjelasan terbaru dan
 // nilai dari values (bila ada) atau nilai bawaan. Dipakai saat instalasi baru dan
 // saat upgrade (nilai lama dipertahankan, termasuk NAMA_FILE dan variabel yang
 // tidak dikenal versi ini).

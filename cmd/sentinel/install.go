@@ -46,7 +46,7 @@ func serviceActive() bool { return systemctl("is-active", "--quiet", setup.Servi
 func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	path := fs.String("config", config.DefaultPath, "lokasi sentinel.env")
+	path := fs.String("config", config.DefaultPath, "lokasi sentinel.conf")
 	auditRules := fs.Bool("audit-rules", false, "pasang aturan auditd generik bila host belum punya")
 	crowdsec := fs.Bool("crowdsec", true, "buat key bouncer baca-saja bila CrowdSec terpasang (hanya saat konfigurasi baru)")
 	noStart := fs.Bool("no-start", false, "pasang tanpa menyalakan service")
@@ -75,6 +75,16 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	if err := os.MkdirAll(setup.StateDir, 0700); err != nil {
 		return fail(err)
 	}
+	if *path == config.DefaultPath {
+		if _, err := os.Stat(*path); os.IsNotExist(err) {
+			if _, err := os.Stat(config.LegacyPath); err == nil {
+				if err := os.Rename(config.LegacyPath, *path); err != nil {
+					return fail(err)
+				}
+				fmt.Fprintln(stdout, "Konfigurasi : sentinel.env diganti nama menjadi", *path)
+			}
+		}
+	}
 	fresh := false
 	if _, err := os.Stat(*path); os.IsNotExist(err) {
 		fresh = true
@@ -99,8 +109,16 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 		if changed, err := refreshEnv(*path, cfg); err != nil {
 			fmt.Fprintln(stdout, "Konfigurasi : format tidak diperbarui:", err)
 		} else if changed {
-			fmt.Fprintln(stdout, "Konfigurasi : penjelasan diperbarui ke versi ini; semua nilai tetap (salinan lama: sentinel.env.bak)")
+			fmt.Fprintln(stdout, "Konfigurasi : penjelasan diperbarui ke versi ini; semua nilai tetap (salinan lama: .bak)")
 		}
+	}
+	if msg, err := writeRules(*path, cfg); err != nil {
+		fmt.Fprintln(stdout, "Aturan      : tidak diperbarui:", err)
+	} else {
+		fmt.Fprintln(stdout, "Aturan      :", msg)
+	}
+	if cfg, err = loadConfig(*path); err != nil {
+		return fail(err)
 	}
 
 	// 3. Panduan khusus host
@@ -194,7 +212,7 @@ func writeIfChanged(path string, data []byte, perm os.FileMode) error {
 func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	path := fs.String("config", config.DefaultPath, "lokasi sentinel.env")
+	path := fs.String("config", config.DefaultPath, "lokasi sentinel.conf")
 	purge := fs.Bool("purge", false, "hapus juga konfigurasi, data, aturan auditd, dan bouncer CrowdSec")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -229,17 +247,18 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// cmdSet mengubah sentinel.env: KEY=VALUE..., atau KEY saja untuk rahasia
+// cmdSet mengubah sentinel.conf: KEY=VALUE..., atau KEY saja untuk rahasia
 // (nilai dibaca dari terminal tanpa ditampilkan). Nilai diperiksa sebelum
 // disimpan; service di-restart bila sedang berjalan.
 func cmdSet(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("set", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	path := fs.String("config", config.DefaultPath, "file sentinel.env")
+	path := fs.String("config", config.DefaultPath, "file sentinel.conf")
 	noRestart := fs.Bool("no-restart", false, "jangan restart service")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	*path = config.ResolvePath(*path)
 	if fs.NArg() == 0 {
 		fmt.Fprintln(stderr, "set: pemakaian: sentinel set KEY=nilai [KEY2=nilai...]   atau   sentinel set SMTP_PASSWORD")
 		return 2
@@ -322,7 +341,7 @@ func readSecret(r *bufio.Reader, name string, stdout io.Writer) (string, error) 
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-// refreshEnv menulis ulang sentinel.env dengan penjelasan dan variabel versi ini,
+// refreshEnv menulis ulang sentinel.conf dengan penjelasan dan variabel versi ini,
 // mempertahankan semua nilai yang ada. Bila hasilnya tidak valid, file lama dikembalikan.
 func refreshEnv(path string, cfg config.Config) (bool, error) {
 	old, err := os.ReadFile(path)
@@ -345,4 +364,71 @@ func refreshEnv(path string, cfg config.Config) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// writeRules membuat atau memperbarui rules.conf: penjelasan terbaru, pilihan
+// pengguna dipertahankan, dan isi SENTINEL_RULES lama dipindahkan ke sini.
+func writeRules(confPath string, cfg config.Config) (string, error) {
+	path := filepath.Join(filepath.Dir(confPath), config.RulesName)
+	keep := map[string]config.RuleSetting{}
+	old, err := os.ReadFile(path)
+	exists := err == nil
+	if exists {
+		if keep, err = config.ParseRules(path); err != nil {
+			return "", err
+		}
+	}
+	moved := 0
+	if legacy := strings.TrimSpace(cfg.Env["SENTINEL_RULES"]); legacy != "" {
+		for _, item := range strings.Split(legacy, ",") {
+			rule, sev, ok := strings.Cut(strings.TrimSpace(item), "=")
+			if !ok {
+				continue
+			}
+			s := keep[rule]
+			if info, ok := config.CatalogRule(rule); ok && s.Severity == "" {
+				s = config.RuleSetting{Severity: info.Severity, Realtime: info.Realtime}
+			}
+			if sev = strings.ToLower(strings.TrimSpace(sev)); sev == "off" {
+				s.Off = true
+			} else {
+				s.Severity, s.Off = sev, false
+			}
+			keep[rule] = s
+			moved++
+		}
+	}
+	content := config.RenderRules(keep)
+	if exists && content == string(old) && moved == 0 {
+		return path + " (tidak berubah)", nil
+	}
+	if err := setup.WriteFileAtomic(path, []byte(content), 0600, exists); err != nil {
+		return "", err
+	}
+	if moved > 0 {
+		data, err := os.ReadFile(confPath)
+		if err != nil {
+			return "", err
+		}
+		updated, err := setup.SetEnvValue(string(data), "SENTINEL_RULES", "")
+		if err != nil {
+			return "", err
+		}
+		if err := setup.WriteFileAtomic(confPath, []byte(updated), 0600, true); err != nil {
+			return "", err
+		}
+	}
+	if _, err := loadConfig(confPath); err != nil {
+		if exists {
+			_ = setup.WriteFileAtomic(path, old, 0600, false)
+		}
+		return "", err
+	}
+	switch {
+	case !exists:
+		return path + " dibuat (edit untuk mematikan/mengubah aturan)", nil
+	case moved > 0:
+		return fmt.Sprintf("%s diperbarui; %d pengaturan SENTINEL_RULES dipindahkan ke sini", path, moved), nil
+	}
+	return path + " diperbarui ke versi ini (pilihan Anda tetap)", nil
 }

@@ -97,7 +97,7 @@ func guidePath(envPath string) string {
 	return dir + "/" + GuideName
 }
 
-// GuidePath mengembalikan lokasi PANDUAN.md di samping sentinel.env.
+// GuidePath mengembalikan lokasi PANDUAN.md di samping sentinel.conf.
 func GuidePath(envPath string) string { return guidePath(envPath) }
 
 func digestText(cfg config.Config) string {

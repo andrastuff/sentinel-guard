@@ -19,12 +19,12 @@ import (
 
 func noLookup(string) (string, bool) { return "", false }
 
-// cmdInit mendeteksi host lalu menulis sentinel.env dan known_keys.txt.
+// cmdInit mendeteksi host lalu menulis sentinel.conf dan known_keys.txt.
 func cmdInit(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	path := fs.String("config", config.DefaultPath, "lokasi sentinel.env")
-	force := fs.Bool("force", false, "timpa sentinel.env yang ada (salinan lama: .bak)")
+	path := fs.String("config", config.DefaultPath, "lokasi sentinel.conf")
+	force := fs.Bool("force", false, "timpa sentinel.conf yang ada (salinan lama: .bak)")
 	crowdsec := fs.Bool("crowdsec", true, "buat key bouncer baca-saja bila CrowdSec terpasang")
 	auditRules := fs.Bool("audit-rules", false, "pasang aturan auditd generik ("+setup.AuditRulesPath+")")
 	if err := fs.Parse(args); err != nil {
@@ -49,7 +49,7 @@ Langkah berikutnya:
 	return 0
 }
 
-// initConfig mendeteksi host lalu menulis sentinel.env dan known_keys.txt.
+// initConfig mendeteksi host lalu menulis sentinel.conf dan known_keys.txt.
 func initConfig(path string, crowdsec, auditRules bool, stdout io.Writer) error {
 	detected, err := config.LoadWith("", config.RealHost(), noLookup)
 	if err != nil {
@@ -66,7 +66,7 @@ func initConfig(path string, crowdsec, auditRules bool, stdout io.Writer) error 
 				fmt.Fprintln(stdout, "CrowdSec    : key bouncer GAGAL dibuat:", err)
 			} else {
 				values["CROWDSEC_API_KEY"] = key
-				fmt.Fprintf(stdout, "CrowdSec    : bouncer baca-saja %q dibuat, key ditulis ke sentinel.env\n", name)
+				fmt.Fprintf(stdout, "CrowdSec    : bouncer baca-saja %q dibuat, key ditulis ke sentinel.conf\n", name)
 			}
 		} else {
 			fmt.Fprintln(stdout, "CrowdSec    : tidak terpasang (lewati)")
@@ -145,7 +145,7 @@ func hostKeys(cfg config.Config) []setup.HostKey {
 func cmdKeys(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("keys", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	path := fs.String("config", config.DefaultPath, "file sentinel.env")
+	path := fs.String("config", config.DefaultPath, "file sentinel.conf")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}

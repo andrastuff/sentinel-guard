@@ -16,18 +16,19 @@ Sentinel Guard adalah agen keamanan ringan untuk server Linux. Ia mengawasi tand
 
 ```
   1. SUMBER                    2. PENILAIAN          3. PENGIRIMAN                 4. SALURAN
-  login SSH & key              critical  ────────>  segera                 ────>  email
-  file penting (hash, isi)     warn      ────────>  digabung tiap 2 menit  ────>  Telegram
-  proses user web, /tmp        info      ────────>  ringkasan harian 07:00
-  port baru
-  log web & aplikasi           Kejadian serupa dalam 15 menit dikirim sekali;
-  auditd, CrowdSec, Vault      sisanya dilaporkan sebagai "Masih berlangsung (+N)".
-                               (Angka di atas untuk mode bawaan, medium. Lihat "Mode".)
+  login SSH & key              critical  ────────>  saat itu juga          ────>  email
+  file penting (hash, isi)     realtime  ────────>  saat itu juga          ────>  Telegram
+  proses user web, /tmp        warn      ────────>  digabung tiap 5 menit
+  port baru                    info      ────────>  ringkasan harian 07:00
+  log web & aplikasi
+  auditd, CrowdSec, Vault      Kejadian yang sama dalam 30 menit dikirim sekali;
+                               sisanya dirangkum: "Masih berlangsung (+N)".
+                               (Angka untuk mode bawaan, medium. Lihat "Mode".)
 ```
 
 1. **Sumber.** Sentinel membaca log dan file yang sudah ada di server, hanya bagian yang baru. Sumber yang tersedia (nginx/apache, PHP/Laravel, Node, Docker, auditd, CrowdSec, dll.) dikenali otomatis saat instalasi.
-2. **Penilaian.** Setiap temuan diberi tingkat: **critical** (kemungkinan dibobol, perlu dicek sekarang), **warn** (mencurigakan), atau **info** (catatan). Daftar lengkap aturan ada di [docs/DETECTIONS.md](docs/DETECTIONS.md).
-3. **Pengiriman.** Critical dikirim segera. Warn dikumpulkan sebentar agar beberapa temuan menjadi satu pesan. Info hanya masuk ringkasan harian. Pesan yang gagal terkirim disimpan dan dicoba ulang, juga setelah server restart.
+2. **Penilaian.** Setiap temuan diberi tingkat: **critical** (kemungkinan dibobol, perlu dicek sekarang), **warn** (mencurigakan), atau **info** (catatan). Beberapa aturan sensitif ditandai **realtime**, misalnya login SSH. Semua aturan dan tingkatnya ada di `rules.conf` (lihat [Aturan](#aturan-rulesconf)).
+3. **Pengiriman.** Critical dan aturan realtime dikirim saat itu juga, di mode apa pun. Warn dikumpulkan lalu dikirim sebagai satu pesan per jendela waktu. Info hanya masuk ringkasan harian. Pesan yang gagal terkirim disimpan dan dicoba ulang, juga setelah server restart.
 4. **Saluran.** Email (SMTP, mis. Gmail) dan/atau Telegram.
 
 ## Instalasi
@@ -54,7 +55,7 @@ sudo ./sentinel install
 
 Kedua cara menjalankan `sentinel install`, yang:
 - memasang program `sentinel` dan service `sentinel-guard`, lalu menyalakannya;
-- membuat konfigurasi `/etc/sentinel-guard/sentinel.env` dari hasil deteksi server (bila belum ada; konfigurasi yang sudah ada tidak pernah ditimpa);
+- membuat konfigurasi `/etc/sentinel-guard/sentinel.conf` dari hasil deteksi server (bila belum ada; konfigurasi yang sudah ada tidak pernah ditimpa);
 - mendaftarkan semua key SSH yang ada di server sebagai key tim;
 - membuat key CrowdSec baca-saja bila CrowdSec terpasang;
 - menulis panduan ini ke `/etc/sentinel-guard/PANDUAN.md`, ditambah status server tersebut.
@@ -101,7 +102,7 @@ sentinel set DEADMAN_URL
 | Log agen | `journalctl -u sentinel-guard -f` |
 | Restart | `systemctl restart sentinel-guard` |
 | Hentikan / nyalakan | `systemctl stop sentinel-guard` / `systemctl start sentinel-guard` |
-| Mode senyap (mis. saat deploy): hanya critical yang dikirim | `sentinel silence 30m deploy` (1m sampai 24h) |
+| Mode senyap (mis. saat deploy): hanya critical dan realtime yang dikirim | `sentinel silence 30m deploy` (1m sampai 24h) |
 | Akhiri mode senyap | `sentinel silence off` |
 | Periksa konfigurasi | `sentinel doctor` |
 | Kirim pesan uji | `sentinel test-notify` |
@@ -122,29 +123,64 @@ Login SSH root dengan key yang tidak dikenal dari 203.0.113.7
 
 ## Konfigurasi
 
-Semua pengaturan ada di satu file, `/etc/sentinel-guard/sentinel.env`, dan setiap variabel dijelaskan di file itu. Cara mengubahnya:
+Ada dua file, keduanya di `/etc/sentinel-guard/` dan dibuat saat instalasi:
+
+| File | Isi |
+|---|---|
+| `sentinel.conf` | Pengaturan: saluran, mode, jam ringkasan, dll. Setiap variabel dijelaskan di file itu |
+| `rules.conf` | Daftar aturan deteksi: tingkat, realtime, atau dimatikan |
+
+Mengubah `sentinel.conf`:
 ```sh
 sentinel set NAMA=nilai             # diperiksa dulu, salinan lama disimpan (.bak), service di-restart
 ```
-atau edit langsung dengan `nano /etc/sentinel-guard/sentinel.env`, lalu `sentinel doctor && systemctl restart sentinel-guard`.
+atau edit langsung dengan `nano`, lalu `sentinel doctor && systemctl restart sentinel-guard`. Cara yang sama berlaku untuk `rules.conf`.
 
 ### Mode
-Mode mengatur seberapa sering Sentinel mengirim pesan. Bawaan: **medium**. Ganti dengan `sentinel set SENTINEL_MODE=low` (atau `medium`, `high`).
+Mode mengatur seberapa sering pesan **selain** critical dan realtime dikirim. Critical dan realtime selalu dikirim saat itu juga. Bawaan: **medium**. Ganti dengan `sentinel set SENTINEL_MODE=low` (atau `medium`, `high`).
 
-| Mode | Critical | Warn | Info | Kejadian berulang dilaporkan | Cocok untuk |
-|---|---|---|---|---|---|
-| `low` | segera | ringkasan harian | ringkasan harian | tiap 60 menit | server ramai atau tim kecil yang hanya ingin diganggu untuk hal genting |
-| `medium` | segera | digabung tiap 2 menit | ringkasan harian | tiap 15 menit | sebagian besar server |
-| `high` | segera | segera (30 detik) | ringkasan harian | tiap 5 menit, dan setiap login SSH tim dikirim | server sensitif, atau beberapa minggu setelah insiden |
+| Mode | Warn | Kejadian yang sama dirangkum tiap | Cocok untuk |
+|---|---|---|---|
+| `low` | hanya di ringkasan harian | 60 menit | server ramai, atau tim yang hanya ingin diganggu untuk hal genting |
+| `medium` | satu pesan gabungan tiap 5 menit | 30 menit | sebagian besar server |
+| `high` | dikirim dalam 1 menit | 10 menit | server sensitif, atau beberapa minggu setelah insiden |
 
-Pengaturan yang diisi sendiri (rute, jeda, aturan di bawah) selalu menang atas mode.
+Info selalu masuk ringkasan harian. Pengaturan yang diisi sendiri di `sentinel.conf` (rute, jeda) menang atas mode.
+
+### Aturan (rules.conf)
+Satu aturan per baris: `<aturan>  <tingkat>  [realtime]`. Di atas setiap baris ada penjelasan aturannya.
+```
+# Login SSH dengan key di luar daftar tim
+ssh.login.unknown_key            critical
+
+# Login SSH dengan key tim (login pertama per user/IP langsung dikirim, pengulangan masuk ringkasan)
+ssh.login.known                  info  realtime
+
+# Satu IP mengirim request sangat banyak (pemindaian)
+#web.scan                        auto              <- # di awal = aturan dimatikan
+```
+- **tingkat**: `critical`, `warn`, `info`, atau `auto` (ditentukan sumbernya per kejadian; misalnya akses `.env` dari IP internal turun menjadi info).
+- **realtime**: dikirim saat itu juga di mode apa pun, juga saat mode senyap. Critical selalu realtime.
+- **Matikan** aturan dengan `#` di awal baris; hapus `#` untuk menyalakan lagi.
+- Saat upgrade, penjelasan dan aturan baru ditambahkan otomatis; pilihan Anda tidak diubah.
+
+**Yang dikirim saat itu juga (bawaan):**
+
+| Kelompok | Aturan |
+|---|---|
+| SSH | login dengan key asing (`ssh.login.unknown_key`), login dengan password (`ssh.login.password`), login dari localhost (`ssh.login.loopback`), key baru di authorized_keys (`persistence.ssh_key_unknown`), **setiap login tim** (`ssh.login.known`, realtime) |
+| File dan sistem | isi file cocok pola backdoor (`persistence.ioc`); perubahan sshd_config, sudoers, PAM, user/password, ld.so.preload, skrip startup, modul kernel, log sistem, aturan audit (`audit.*`, `persistence.modified` untuk file kritis) |
+| Proses | program dari /tmp (`process.tmp_exec`), file setuid di /tmp (`process.tmp_setuid`), shell atau alat jaringan dijalankan user web (`process.unexpected_user`, `audit.web_exec`) |
+| Web dan aplikasi | webshell dijawab sukses (`web.ioc_hit`), file .php selain index.php dijalankan (`web.php_exec`), `.env`/`.git`/bucket diakses dari luar (`web.sensitive_ok`), RCE di log aplikasi (`applog.rce_signature`), **aksi admin** seperti buat admin atau reset password (`web.admin_action`, realtime) |
+| Lainnya | CrowdSec memblokir percobaan exploit (`crowdsec.decision_exploit`), Vault tersegel (`service.vault_sealed`) |
+
+Daftar lengkap beserta tingkatnya: `cat /etc/sentinel-guard/rules.conf`. Penjelasan tiap aturan: `docs/DETECTIONS.md`.
 
 ### Pengaturan lain
 | Variabel | Bawaan | Guna |
 |---|---|---|
 | `SENTINEL_ROUTE_CRITICAL` / `_WARN` / `_INFO` | ikut mode | Ke mana tiap tingkat dikirim: `all`, `email`, `telegram`, `digest` |
 | `SENTINEL_DIGEST_AT` | `07:00` | Jam ringkasan harian, atau `off` |
-| `SENTINEL_RULES` | kosong | Ubah tingkat per aturan, mis. `ssh.login.known=warn,web.scan=off` |
 | `WEB_EXEC_ALLOW` | sesuai stack | Perintah yang wajar dijalankan user web, mis. `node /app/worker.js*` |
 | `WEBLOG_IGNORE_IPS` | kosong | IP yang diabaikan, mis. monitor uptime |
 | `IOC_WEB_PATHS` | kosong | Path penanda penyerang yang diketahui, mis. `*/a1b2c3d4.php` |
@@ -187,7 +223,8 @@ sudo sentinel uninstall -purge   # hapus semuanya, termasuk konfigurasi dan data
 
 | Apa | Di mana |
 |---|---|
-| Konfigurasi | `/etc/sentinel-guard/sentinel.env` |
+| Pengaturan | `/etc/sentinel-guard/sentinel.conf` |
+| Daftar aturan | `/etc/sentinel-guard/rules.conf` |
 | Key SSH tim yang sah | `/etc/sentinel-guard/known_keys.txt` |
 | Panduan di server | `/etc/sentinel-guard/PANDUAN.md` |
 | Program | `/opt/sentinel-guard/sentinel` (perintah `sentinel`) |

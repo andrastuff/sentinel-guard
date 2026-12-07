@@ -47,6 +47,11 @@ type Engine struct {
 	WarnDelay time.Duration
 	Cooldown  time.Duration
 	Overrides map[string]string
+	// Realtime: aturan yang kejadian pertamanya dikirim saat itu juga ke semua
+	// saluran (AllChannels), apa pun tingkat, mode, dan mode senyapnya.
+	// Pengulangan tetap digabung dan dirangkum sesuai tingkatnya.
+	Realtime    map[string]bool
+	AllChannels []string
 	// Silenced mengembalikan mode senyap yang sedang aktif, bila ada.
 	Silenced func(now time.Time) (Silence, bool)
 
@@ -125,8 +130,12 @@ func (e *Engine) Decide(obs []collector.Observation, now time.Time) (spool.Batch
 		sample, _ := json.Marshal(a)
 		b.Digest = append(b.Digest, spool.DigestEntry{RuleID: o.RuleID, Sample: sample})
 
+		realtime := sev == event.Critical || e.Realtime[o.RuleID]
 		route := e.Routes[sev]
-		if silenced && sev != event.Critical {
+		if realtime && sev != event.Critical {
+			route = Route{Channels: e.AllChannels}
+		}
+		if silenced && !realtime {
 			continue // mode senyap: hanya ringkasan harian
 		}
 		if len(route.Channels) == 0 {
@@ -146,7 +155,7 @@ func (e *Engine) Decide(obs []collector.Observation, now time.Time) (spool.Batch
 			continue
 		}
 		e.state[key] = &cool{Until: now.Add(e.Cooldown), RuleID: o.RuleID, Severity: string(sev), Title: title, First: now, Last: now}
-		msgs, err := e.messages(a, route, now)
+		msgs, err := e.messages(a, route, now, realtime)
 		if err != nil {
 			return spool.Batch{}, err
 		}
@@ -198,7 +207,7 @@ func (e *Engine) Tick(now time.Time) (spool.Batch, error) {
 		if len(route.Channels) == 0 {
 			continue
 		}
-		msgs, err := e.messages(a, route, now)
+		msgs, err := e.messages(a, route, now, sev == event.Critical)
 		if err != nil {
 			return spool.Batch{}, err
 		}
@@ -208,7 +217,10 @@ func (e *Engine) Tick(now time.Time) (spool.Batch, error) {
 	return b, e.appendState(&b)
 }
 
-func (e *Engine) messages(a alert.Alert, route Route, now time.Time) ([]spool.Message, error) {
+// messages membuat pesan outbox. Warn yang tidak realtime ditampung ke jendela
+// jam yang tetap (mis. :00, :05, :10 untuk jeda 5m), sehingga paling banyak
+// satu pesan warn per jendela per saluran.
+func (e *Engine) messages(a alert.Alert, route Route, now time.Time, immediate bool) ([]spool.Message, error) {
 	body, err := json.Marshal(alert.Envelope{Kind: "alert", Alert: &a})
 	if err != nil {
 		return nil, err
@@ -220,8 +232,8 @@ func (e *Engine) messages(a alert.Alert, route Route, now time.Time) ([]spool.Me
 		}
 	}
 	var notBefore time.Time
-	if a.Severity == string(event.Warn) && e.WarnDelay > 0 {
-		notBefore = now.Add(e.WarnDelay) // warn dikumpulkan lalu dikirim sebagai satu pesan
+	if !immediate && a.Severity == string(event.Warn) && e.WarnDelay > 0 {
+		notBefore = now.Truncate(e.WarnDelay).Add(e.WarnDelay)
 	}
 	out := make([]spool.Message, 0, len(route.Channels))
 	for _, ch := range route.Channels {

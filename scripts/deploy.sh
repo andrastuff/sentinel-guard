@@ -2,7 +2,7 @@
 # Build binary Linux, kirim ke host, lalu pasang/perbarui service.
 #
 #   scripts/deploy.sh <user@host>                      # host baru: sentinel init membuat konfigurasi di host
-#   scripts/deploy.sh <user@host> <folder-konfig>      # opsional: kirim sentinel.env + known_keys.txt dari folder ini
+#   scripts/deploy.sh <user@host> <folder-konfig>      # opsional: kirim sentinel.conf + known_keys.txt dari folder ini
 #   scripts/deploy.sh <user@host> [folder] --dry-run   # tampilkan rencana saja
 #   scripts/deploy.sh <user@host> -audit-rules         # opsi lain diteruskan ke "sentinel install"
 #
@@ -27,8 +27,8 @@ ARCH="${GOARCH:-amd64}"
 
 FILES=()
 if [ -n "$CFG" ]; then
-  [ -f "$CFG/sentinel.env" ] || { echo "kurang $CFG/sentinel.env"; exit 1; }
-  FILES+=("$CFG/sentinel.env")
+  [ -f "$CFG/sentinel.conf" ] || { echo "kurang $CFG/sentinel.conf"; exit 1; }
+  FILES+=("$CFG/sentinel.conf")
   [ -f "$CFG/known_keys.txt" ] && FILES+=("$CFG/known_keys.txt")
 fi
 
