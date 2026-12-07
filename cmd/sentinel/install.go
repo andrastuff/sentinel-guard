@@ -82,7 +82,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 	} else {
-		fmt.Fprintln(stdout, "Konfigurasi :", *path, "(sudah ada, tidak diubah)")
+		fmt.Fprintln(stdout, "Konfigurasi :", *path, "(sudah ada, nilai dipertahankan)")
 		if *auditRules {
 			cfg, err := loadConfig(*path)
 			if err != nil {
