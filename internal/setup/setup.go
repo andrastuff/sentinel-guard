@@ -16,18 +16,18 @@ import (
 	"github.com/andrastuff/sentinel-guard/internal/config"
 )
 
-// RenderEnv membuat isi sentinel.env: semua variabel dengan penjelasan,
-// nilai hasil deteksi, dan rahasia dibiarkan kosong kecuali diberikan values.
-func RenderEnv(cfg config.Config, values map[string]string, now time.Time) string {
+// RenderEnv membuat isi sentinel.env: semua variabel dengan penjelasan terbaru dan
+// nilai dari values (bila ada) atau nilai bawaan. Dipakai saat instalasi baru dan
+// saat upgrade (nilai lama dipertahankan, termasuk NAMA_FILE dan variabel yang
+// tidak dikenal versi ini).
+func RenderEnv(cfg config.Config, values map[string]string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Konfigurasi Sentinel Guard. Dibuat oleh \"sentinel init\" %s.\n", now.Format("2006-01-02 15:04"))
-	b.WriteString("# File ini berisi rahasia: izin 600, jangan di-commit. Ubah lalu: systemctl restart sentinel-guard\n")
-	b.WriteString("# Periksa dengan: sentinel doctor\n#\n")
-	fmt.Fprintf(&b, "# Terdeteksi di host ini:\n#   profil : %s\n#   sumber : %s\n#   user web: %s\n",
+	b.WriteString("# Konfigurasi Sentinel Guard. File ini berisi rahasia (izin 600).\n")
+	b.WriteString("# Ubah dengan: sentinel set NAMA=nilai   atau edit file ini lalu: sentinel doctor && systemctl restart sentinel-guard\n")
+	b.WriteString("# Penjelasan lengkap: /etc/sentinel-guard/PANDUAN.md\n#\n")
+	fmt.Fprintf(&b, "# Terdeteksi di server ini:\n#   stack   : %s\n#   sumber  : %s\n#   user web: %s\n",
 		strings.Join(cfg.Profiles, ","), strings.Join(cfg.Sources, ","), orDash(cfg.Collectors.Process.WatchUsers))
-	if n := len(globMatches(cfg.Collectors.WebLog.Globs)); n > 0 {
-		fmt.Fprintf(&b, "#   log web: %d file\n", n)
-	}
+	written := map[string]bool{}
 	group := ""
 	for _, k := range config.Keys {
 		if k.Group != group {
@@ -43,9 +43,34 @@ func RenderEnv(cfg config.Config, values map[string]string, now time.Time) strin
 		if !ok {
 			v = k.Default
 		}
-		fmt.Fprintf(&b, "%s=%s\n", k.Name, quote(v))
+		fmt.Fprintf(&b, "%s=%s\n", k.Name, envValue(v))
+		written[k.Name] = true
+		if f, ok := values[k.Name+"_FILE"]; ok {
+			fmt.Fprintf(&b, "%s_FILE=%s\n", k.Name, envValue(f))
+			written[k.Name+"_FILE"] = true
+		}
+	}
+	var extra []string
+	for name := range values {
+		if !written[name] {
+			extra = append(extra, name)
+		}
+	}
+	if len(extra) > 0 {
+		sort.Strings(extra)
+		b.WriteString("\n# ===== Tidak dikenal versi ini (dipertahankan; periksa dengan sentinel doctor)\n")
+		for _, name := range extra {
+			fmt.Fprintf(&b, "%s=%s\n", name, envValue(values[name]))
+		}
 	}
 	return b.String()
+}
+
+func envValue(v string) string {
+	if q, err := QuoteEnv(v); err == nil {
+		return q
+	}
+	return quote(v)
 }
 
 // WriteFileAtomic menulis file dengan izin tertentu lewat file sementara.
@@ -127,19 +152,40 @@ func KeyOwner(file string) string {
 	return "?"
 }
 
-// RenderKnownKeys membuat known_keys.txt baru. Semua key yang ditemukan ditulis
-// sebagai KOMENTAR: pengguna harus menghapus "# " di depan key yang memang milik
-// tim. Key yang sudah ada di host bisa saja ditanam penyerang.
-func RenderKnownKeys(keys []HostKey) string {
+// RenderKnownKeys membuat known_keys.txt baru: semua key yang ada di host saat
+// instalasi langsung dipercaya. Pengguna tinggal menghapus yang tidak dikenal
+// (sentinel keys remove) atau menambah key baru (sentinel keys add).
+func RenderKnownKeys(keys []HostKey, now time.Time) string {
 	var b strings.Builder
 	b.WriteString("# Key SSH tim yang sah: \"SHA256:<fingerprint> <label>\", satu per baris.\n")
-	b.WriteString("# Login atau authorized_keys dengan key di luar daftar ini = alert critical.\n")
-	b.WriteString("#\n# Key di bawah DITEMUKAN di host. Periksa satu per satu dengan pemiliknya,\n")
-	b.WriteString("# lalu hapus tanda \"# \" di depan key yang sah. Bisa juga: sentinel keys trust <fingerprint>\n\n")
+	b.WriteString("# Login atau key baru di authorized_keys di luar daftar ini = alert critical.\n")
+	fmt.Fprintf(&b, "# Key di bawah ditemukan di server saat instalasi (%s) dan langsung dipercaya.\n", now.Format("2006-01-02 15:04"))
+	b.WriteString("# Hapus yang tidak dikenal: sentinel keys remove <fingerprint>   Tambah: sentinel keys add <fingerprint>\n\n")
 	for _, k := range keys {
-		fmt.Fprintf(&b, "# %s %s (akun %s)\n", k.Fingerprint, labelFor(k), KeyOwner(k.File))
+		fmt.Fprintf(&b, "%s %s (akun %s)\n", k.Fingerprint, labelFor(k), KeyOwner(k.File))
 	}
 	return b.String()
+}
+
+// RemoveKnownKey menghapus baris fingerprint dari known_keys.txt.
+func RemoveKnownKey(path, fingerprint string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	var out []string
+	removed := false
+	for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+		if f := strings.Fields(line); len(f) > 0 && f[0] == fingerprint {
+			removed = true
+			continue
+		}
+		out = append(out, line)
+	}
+	if !removed {
+		return false, nil
+	}
+	return true, WriteFileAtomic(path, []byte(strings.Join(out, "\n")+"\n"), 0600, true)
 }
 
 // AppendKnownKey menambahkan satu key ke known_keys.txt.
@@ -159,15 +205,6 @@ func labelFor(k HostKey) string {
 		label = "tanpa-komentar"
 	}
 	return label
-}
-
-func globMatches(globs []string) []string {
-	var out []string
-	for _, g := range globs {
-		m, _ := filepath.Glob(g)
-		out = append(out, m...)
-	}
-	return out
 }
 
 func quote(v string) string {

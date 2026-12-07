@@ -79,6 +79,7 @@ func RenderGuide(cfg config.Config, version string, now time.Time, readme string
 	p("# Sentinel Guard di %s\n\n", cfg.HostLabel)
 	p("| Status saat dipasang | |\n|---|---|\n")
 	p("| Konfigurasi | `%s` |\n", cfg.Path)
+	p("| Mode | %s: %s |\n", cfg.Mode, config.Modes[cfg.Mode].Summary)
 	p("| Saluran | %s |\n", channels)
 	p("| Sumber aktif | %s |\n", strings.Join(cfg.Sources, ", "))
 	p("| Stack terdeteksi | %s |\n", strings.Join(cfg.Profiles, ", "))

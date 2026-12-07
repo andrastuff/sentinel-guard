@@ -31,8 +31,9 @@ Pemasangan:
   sentinel set         KEY=nilai... | KEY           ubah sentinel.env (KEY saja = rahasia, diminta tanpa tampil)
   sentinel init        [-config path] [-force] [-crowdsec=false] [-audit-rules]
                        deteksi host, tulis sentinel.env + known_keys.txt
-  sentinel keys        [-config path]                 daftar key SSH di host (dikenal/belum)
-  sentinel keys        [-config path] trust <fingerprint>...|all
+  sentinel keys        [-config path]                 daftar key SSH di host (dikenal/BELUM)
+  sentinel keys        [-config path] add <fingerprint>...|all    tambah key tim
+  sentinel keys        [-config path] remove <fingerprint>...     hapus key dari daftar
   sentinel doctor      [-config path]                 periksa konfigurasi dan koneksi
   sentinel test-notify [-config path]                 kirim pesan uji ke semua saluran
 
@@ -153,6 +154,7 @@ func doctor(cfg config.Config, stdout io.Writer) int {
 	row := func(k, v string) { fmt.Fprintf(stdout, "  %-13s: %s\n", k, v) }
 	fmt.Fprintln(stdout, "Konfigurasi valid:", cfg.Path)
 	row("host", fmt.Sprintf("%s  (zona waktu %s)", cfg.HostLabel, cfg.Location))
+	row("mode", cfg.Mode+" ("+config.Modes[cfg.Mode].Summary+")")
 	row("profil", strings.Join(cfg.Profiles, ","))
 	row("sumber", orNone(names))
 	row("user web", orNone(cfg.Collectors.Process.WatchUsers))

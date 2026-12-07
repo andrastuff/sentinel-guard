@@ -43,7 +43,7 @@ Langkah berikutnya:
   1. Isi saluran email:  sentinel set SMTP_HOST=smtp.gmail.com SMTP_USERNAME=... SMTP_TO=...
                          sentinel set SMTP_PASSWORD        (diminta tanpa ditampilkan)
      atau Telegram:      sentinel set TELEGRAM_BOT_TOKEN   lalu   sentinel set TELEGRAM_CHAT_ID=...
-  2. Setujui key SSH tim: sentinel keys   lalu   sentinel keys trust <fingerprint>
+  2. Cek key SSH tim:     sentinel keys   (hapus yang salah: sentinel keys remove <fingerprint>)
   3. Pasang service:      sentinel install
 `)
 	return 0
@@ -73,7 +73,7 @@ func initConfig(path string, crowdsec, auditRules bool, stdout io.Writer) error 
 		}
 	}
 
-	if err := setup.WriteFileAtomic(path, []byte(setup.RenderEnv(detected, values, time.Now())), 0600, true); err != nil {
+	if err := setup.WriteFileAtomic(path, []byte(setup.RenderEnv(detected, values)), 0600, true); err != nil {
 		return err
 	}
 	fmt.Fprintln(stdout, "Konfigurasi :", path)
@@ -81,10 +81,10 @@ func initConfig(path string, crowdsec, auditRules bool, stdout io.Writer) error 
 	knownPath := filepath.Join(filepath.Dir(path), "known_keys.txt")
 	keys := setup.ListHostKeys(setup.AuthorizedKeyFiles(), collector.KnownKeys{})
 	if _, err := os.Stat(knownPath); os.IsNotExist(err) {
-		if err := setup.WriteFileAtomic(knownPath, []byte(setup.RenderKnownKeys(keys)), 0600, false); err != nil {
+		if err := setup.WriteFileAtomic(knownPath, []byte(setup.RenderKnownKeys(keys, time.Now())), 0600, false); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "Key SSH     : %d key ditemukan, ditulis sebagai komentar di %s (perlu disetujui)\n", len(keys), knownPath)
+		fmt.Fprintf(stdout, "Key SSH     : %d key di server otomatis dipercaya (%s). Cek daftar: sentinel keys\n", len(keys), knownPath)
 	} else {
 		fmt.Fprintln(stdout, "Key SSH     :", knownPath, "sudah ada (tidak diubah)")
 	}
@@ -165,11 +165,31 @@ func cmdKeys(args []string, stdout, stderr io.Writer) int {
 			}
 			fmt.Fprintf(stdout, "%-9s %-52s %-14s %s\n", status, k.Fingerprint, setup.KeyOwner(k.File), k.Comment)
 		}
-		fmt.Fprintln(stdout, "\nSetujui key yang sah (cek dengan pemiliknya dulu): sentinel keys trust <fingerprint>")
+		fmt.Fprintln(stdout, "\nHapus key yang tidak dikenal: sentinel keys remove <fingerprint>\nTambah key baru yang sah:     sentinel keys add <fingerprint>|all")
 		return 0
 	}
-	if rest[0] != "trust" || len(rest) < 2 {
-		fmt.Fprintln(stderr, "keys: pemakaian: sentinel keys trust <fingerprint>...|all")
+	if len(rest) < 2 {
+		fmt.Fprintln(stderr, "keys: pemakaian: sentinel keys add <fingerprint>...|all   atau   sentinel keys remove <fingerprint>...")
+		return 2
+	}
+	switch rest[0] {
+	case "add", "trust":
+	case "remove", "rm", "untrust":
+		for _, fp := range rest[1:] {
+			ok, err := setup.RemoveKnownKey(cfg.Collectors.SSH.KnownKeysFile, fp)
+			if err != nil {
+				fmt.Fprintln(stderr, "keys:", err)
+				return 1
+			}
+			if ok {
+				fmt.Fprintln(stdout, "dihapus dari daftar:", fp, "(login dengan key ini sekarang memicu alert critical; hapus juga dari authorized_keys bila memang bukan milik tim)")
+			} else {
+				fmt.Fprintln(stdout, "tidak ada di daftar:", fp)
+			}
+		}
+		return 0
+	default:
+		fmt.Fprintln(stderr, "keys: perintah tidak dikenal:", rest[0], "(pakai add atau remove)")
 		return 2
 	}
 	want := map[string]bool{}

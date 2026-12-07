@@ -30,6 +30,7 @@ var bearerTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 type Config struct {
 	Path           string // file .env yang dimuat ("" = hanya environment)
 	HostLabel      string
+	Mode           string // low, medium, high (SENTINEL_MODE)
 	StateDir       string
 	Location       *time.Location
 	Profiles       []string
@@ -414,6 +415,9 @@ func (cfg *Config) fromEnv(h Host, baseDir string) error {
 	c.Audit.Enabled, c.CrowdSec.Enabled, c.Vault.Enabled = on("auditd"), on("crowdsec"), on("vault")
 
 	// Aturan.
+	for rule, sev := range modeRules(e.get("SENTINEL_MODE")) {
+		cfg.Rules.Severity[rule] = sev
+	}
 	for _, item := range e.list("SENTINEL_RULES") {
 		rule, sev, ok := strings.Cut(item, "=")
 		rule, sev = strings.TrimSpace(rule), strings.ToLower(strings.TrimSpace(sev))
@@ -434,8 +438,14 @@ func (cfg *Config) fromEnv(h Host, baseDir string) error {
 	} else if ok {
 		cfg.Notify.Channels = append(cfg.Notify.Channels, "telegram")
 	}
+	mode, err := parseMode(e.get("SENTINEL_MODE"))
+	if err != nil {
+		return err
+	}
+	cfg.Mode = mode.Name
+	cfg.Notify.Cooldown, cfg.Notify.WarnDelay = mode.Cooldown, mode.WarnDelay
 	cfg.Notify.Routes = map[string]Route{}
-	for sev, def := range map[string]string{"critical": "all", "warn": "all", "info": "digest"} {
+	for sev, def := range map[string]string{"critical": "all", "warn": mode.RouteWarn, "info": "digest"} {
 		key := "SENTINEL_ROUTE_" + strings.ToUpper(sev)
 		route, err := parseRoute(key, e.getOr(key, def), cfg.Notify.Channels)
 		if err != nil {

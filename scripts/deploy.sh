@@ -2,14 +2,14 @@
 # Build binary Linux, kirim ke host, lalu pasang/perbarui service.
 #
 #   scripts/deploy.sh <user@host>                      # host baru: sentinel init membuat konfigurasi di host
-#   scripts/deploy.sh <user@host> <folder-konfig>      # kirim juga sentinel.env + known_keys.txt dari folder ini
+#   scripts/deploy.sh <user@host> <folder-konfig>      # opsional: kirim sentinel.env + known_keys.txt dari folder ini
 #   scripts/deploy.sh <user@host> [folder] --dry-run   # tampilkan rencana saja
 #   scripts/deploy.sh <user@host> -audit-rules         # opsi lain diteruskan ke "sentinel install"
 #
 # Di host, semuanya dikerjakan "sentinel install": program, service, konfigurasi
 # (dibuat otomatis bila belum ada), dan panduan /etc/sentinel-guard/PANDUAN.md.
 #
-# Folder konfigurasi host disimpan DI LUAR repo (berisi rahasia). Contoh: deploy/example/.
+# Folder konfigurasi (bila dipakai) disimpan DI LUAR repo karena berisi rahasia.
 set -euo pipefail
 
 TARGET="${1:?tujuan ssh, mis. root@web-01.example.com}"

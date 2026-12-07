@@ -95,6 +95,13 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(fmt.Errorf("%w\nPerbaiki %s lalu jalankan ulang: sentinel install", err, *path))
 	}
+	if !fresh {
+		if changed, err := refreshEnv(*path, cfg); err != nil {
+			fmt.Fprintln(stdout, "Konfigurasi : format tidak diperbarui:", err)
+		} else if changed {
+			fmt.Fprintln(stdout, "Konfigurasi : penjelasan diperbarui ke versi ini; semua nilai tetap (salinan lama: sentinel.env.bak)")
+		}
+	}
 
 	// 3. Panduan khusus host
 	guide := setup.GuidePath(*path)
@@ -139,7 +146,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 Langkah berikutnya:
   sentinel set SMTP_HOST=smtp.gmail.com SMTP_USERNAME=<akun> SMTP_TO=<penerima>
   sentinel set SMTP_PASSWORD          (app password, diminta tanpa ditampilkan)
-  sentinel keys                       (lalu: sentinel keys trust <fingerprint> untuk key tim)
+  sentinel keys                       (key SSH yang ada sudah dipercaya; hapus yang salah: sentinel keys remove <fp>)
   sentinel test-notify
 `)
 	}
@@ -313,4 +320,29 @@ func readSecret(r *bufio.Reader, name string, stdout io.Writer) (string, error) 
 		return "", errors.New("tidak ada nilai yang dimasukkan")
 	}
 	return strings.TrimRight(line, "\r\n"), nil
+}
+
+// refreshEnv menulis ulang sentinel.env dengan penjelasan dan variabel versi ini,
+// mempertahankan semua nilai yang ada. Bila hasilnya tidak valid, file lama dikembalikan.
+func refreshEnv(path string, cfg config.Config) (bool, error) {
+	old, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	values, err := config.LoadEnv(path)
+	if err != nil {
+		return false, err
+	}
+	content := setup.RenderEnv(cfg, values)
+	if content == string(old) {
+		return false, nil
+	}
+	if err := setup.WriteFileAtomic(path, []byte(content), 0600, true); err != nil {
+		return false, err
+	}
+	if _, err := loadConfig(path); err != nil {
+		_ = setup.WriteFileAtomic(path, old, 0600, false)
+		return false, err
+	}
+	return true, nil
 }

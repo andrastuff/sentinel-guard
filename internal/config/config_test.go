@@ -250,3 +250,30 @@ func TestEmailTemplateWithOnlyHostIsOff(t *testing.T) {
 		t.Fatalf("channels %v", cfg.Notify.Channels)
 	}
 }
+
+func TestModes(t *testing.T) {
+	low, err := load(t, fakeHost(t), "SENTINEL_MODE=low\nTELEGRAM_BOT_TOKEN=t\nTELEGRAM_CHAT_ID=1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := low.Notify.Routes["warn"]; len(r.Channels) != 0 || !r.Digest || low.Notify.Cooldown != time.Hour {
+		t.Fatalf("low %+v %s", r, low.Notify.Cooldown)
+	}
+	def, err := load(t, fakeHost(t), "TELEGRAM_BOT_TOKEN=t\nTELEGRAM_CHAT_ID=1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Mode != "medium" || def.Notify.WarnDelay != 2*time.Minute || len(def.Notify.Routes["warn"].Channels) != 1 {
+		t.Fatalf("medium %+v", def.Notify)
+	}
+	high, err := load(t, fakeHost(t), "SENTINEL_MODE=high\nSENTINEL_COOLDOWN=10m\nSENTINEL_RULES=ssh.login.known=info\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if high.Notify.Cooldown != 10*time.Minute || high.Notify.WarnDelay != 30*time.Second || high.Rules.Severity["ssh.login.known"] != "info" {
+		t.Fatalf("explicit values must win over mode: %+v %v", high.Notify, high.Rules.Severity)
+	}
+	if _, err := load(t, fakeHost(t), "SENTINEL_MODE=extreme\n"); err == nil {
+		t.Fatal("unknown mode accepted")
+	}
+}

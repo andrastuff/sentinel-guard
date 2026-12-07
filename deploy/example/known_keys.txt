@@ -1,9 +1,0 @@
-# Key SSH tim yang sah (fingerprint SHA256 + label), satu per baris.
-# Ambil fingerprint dari authorized_keys di host:
-#   ssh-keygen -lf /root/.ssh/authorized_keys
-#   ssh-keygen -lf /home/<user>/.ssh/authorized_keys
-# Login atau authorized_keys dengan key di luar daftar ini menjadi alert critical.
-# Bila file ini kosong, deteksi key asing nonaktif (check-config memberi peringatan).
-#
-# SHA256:AbCdEf...contoh... alice (root)
-# SHA256:GhIjKl...contoh... bob (deploy)

@@ -21,11 +21,12 @@ var Keys = []Key{
 	{Group: "Deteksi", Name: "SENTINEL_SOURCES", Default: "auto", Help: "Sumber aktif: auto, atau daftar ssh,persistence,process,listen,weblog,applog,auditd,crowdsec,vault. \"auto,-listen\" mematikan satu sumber."},
 	{Group: "Deteksi", Name: "SENTINEL_RULES", Help: "Ubah severity per aturan: rule=info|warn|critical|off, dipisah koma. Contoh: ssh.login.known=warn,web.scan=off"},
 
-	{Group: "Rute dan ringkasan", Name: "SENTINEL_ROUTE_CRITICAL", Default: "all", Help: "Saluran untuk critical: all, telegram, email, digest (gabungan dipisah koma)."},
-	{Group: "Rute dan ringkasan", Name: "SENTINEL_ROUTE_WARN", Default: "all", Help: "Saluran untuk warn."},
-	{Group: "Rute dan ringkasan", Name: "SENTINEL_ROUTE_INFO", Default: "digest", Help: "Saluran untuk info. Bawaan: hanya ringkasan harian."},
-	{Group: "Rute dan ringkasan", Name: "SENTINEL_WARN_DELAY", Default: "2m", Help: "Alert warn ditahan sebentar lalu dikirim sebagai satu pesan gabungan."},
-	{Group: "Rute dan ringkasan", Name: "SENTINEL_COOLDOWN", Default: "15m", Help: "Alert serupa dalam jendela ini digabung; jumlahnya dilaporkan saat jendela berakhir."},
+	{Group: "Mode", Name: "SENTINEL_MODE", Default: "medium", Help: "Kepekaan. low = tenang: hanya critical dikirim langsung, warn dan info masuk ringkasan harian. medium = seimbang (bawaan): critical segera, warn digabung tiap 2 menit. high = ketat: critical dan warn segera, kejadian berulang dilaporkan tiap 5 menit, setiap login SSH tim dikirim."},
+	{Group: "Rute dan ringkasan", Name: "SENTINEL_ROUTE_CRITICAL", Help: "Kosong = ikut mode. Saluran untuk critical: all, email, telegram, digest (gabungan dipisah koma)."},
+	{Group: "Rute dan ringkasan", Name: "SENTINEL_ROUTE_WARN", Help: "Kosong = ikut mode. Saluran untuk warn."},
+	{Group: "Rute dan ringkasan", Name: "SENTINEL_ROUTE_INFO", Help: "Kosong = ikut mode (ringkasan harian). Saluran untuk info."},
+	{Group: "Rute dan ringkasan", Name: "SENTINEL_WARN_DELAY", Help: "Kosong = ikut mode. Alert warn ditahan selama ini lalu dikirim sebagai satu pesan gabungan, mis. 2m."},
+	{Group: "Rute dan ringkasan", Name: "SENTINEL_COOLDOWN", Help: "Kosong = ikut mode. Alert serupa dalam jendela ini digabung; jumlahnya dilaporkan saat jendela berakhir, mis. 15m."},
 	{Group: "Rute dan ringkasan", Name: "SENTINEL_DIGEST_AT", Default: "07:00", Help: "Jam ringkasan harian (HH:MM, zona SENTINEL_TZ), atau off."},
 
 	{Group: "Telegram", Name: "TELEGRAM_BOT_TOKEN", Secret: true, Help: "Token bot dari @BotFather. Kosong = Telegram mati."},
@@ -69,8 +70,8 @@ var Keys = []Key{
 	{Group: "auditd", Name: "AUDITD_INFO_KEYS"},
 	{Group: "auditd", Name: "AUDITD_IGNORE_KEYS", Help: "Key yang tidak dilaporkan. Bawaan: user_cmd (hanya untuk forensik)."},
 
-	{Group: "CrowdSec", Name: "CROWDSEC_LAPI_URL", Default: "http://127.0.0.1:8080"},
-	{Group: "CrowdSec", Name: "CROWDSEC_API_KEY", Secret: true, Help: "Key bouncer baca-saja: cscli bouncers add sentinel-guard (diisi otomatis oleh sentinel init)."},
+	{Group: "CrowdSec", Name: "CROWDSEC_LAPI_URL", Default: "http://127.0.0.1:8080", Help: "Alamat API lokal CrowdSec. Bawaan sudah benar untuk instalasi standar."},
+	{Group: "CrowdSec", Name: "CROWDSEC_API_KEY", Secret: true, Help: "Diisi otomatis oleh sentinel install bila CrowdSec sudah terpasang. Isi manual: jalankan  cscli bouncers add sentinel-guard -o raw  lalu  sentinel set CROWDSEC_API_KEY  dan tempel hasilnya. Key ini hanya bisa membaca keputusan CrowdSec, tidak bisa memblokir. Kosong = laporan CrowdSec mati."},
 	{Group: "CrowdSec", Name: "CROWDSEC_IGNORE_ORIGINS", Default: "CAPI,lists", Help: "Asal keputusan yang tidak dilaporkan (blocklist komunitas)."},
 
 	{Group: "Vault", Name: "VAULT_ADDR", Help: "Isi untuk memantau status seal HashiCorp Vault, mis. http://127.0.0.1:8200"},

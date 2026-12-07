@@ -62,8 +62,8 @@ Keputusan dari blocklist komunitas (`CROWDSEC_IGNORE_ORIGINS`, bawaan `CAPI,list
 
 ## Perilaku notifikasi
 - **Rute** per severity: `SENTINEL_ROUTE_CRITICAL/WARN/INFO` (`all`, `telegram`, `email`, `digest`). Bawaan: critical dan warn ke semua saluran, info hanya ke ringkasan.
-- **Critical** dikirim segera. **Warn** ditahan `SENTINEL_WARN_DELAY` (2m) agar beberapa temuan menjadi satu pesan bernomor.
-- **Penggabungan**: kunci sama dalam `SENTINEL_COOLDOWN` (15m) tidak dikirim ulang. Saat jendela berakhir, satu pesan "Masih berlangsung (+N)" berisi jumlah, rentang waktu, dan IP teratas.
+- **Critical** dikirim segera. **Warn** ditahan `SENTINEL_WARN_DELAY` (mode medium: 2m) agar beberapa temuan menjadi satu pesan bernomor.
+- **Penggabungan**: kunci sama dalam `SENTINEL_COOLDOWN` (mode medium: 15m) tidak dikirim ulang. Saat jendela berakhir, satu pesan "Masih berlangsung (+N)" berisi jumlah, rentang waktu, dan IP teratas.
 - **Ringkasan harian** jam `SENTINEL_DIGEST_AT` (zona `SENTINEL_TZ`): semua kejadian 24 jam, dikelompokkan per severity.
 - **Mode senyap** (`sentinel silence 30m`): hanya critical yang dikirim (ditandai), sisanya masuk ringkasan.
 - Gagal kirim → dicoba ulang (30 detik, lalu dua kali lipat hingga 30 menit), bertahan saat restart (SQLite).
