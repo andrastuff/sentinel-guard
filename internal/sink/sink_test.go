@@ -53,3 +53,12 @@ func TestDeadmanFailSuffix(t *testing.T) {
 		t.Fatalf("paths %v", paths)
 	}
 }
+
+func TestEnvelopeStripsDisplayName(t *testing.T) {
+	if got := envelope("Sentinel Guard <alert@example.test>"); got != "alert@example.test" {
+		t.Fatalf("envelope %q", got)
+	}
+	if got := headerAddr("Sentinel Guard <alert@example.test>"); got != `"Sentinel Guard" <alert@example.test>` {
+		t.Fatalf("header %q", got)
+	}
+}

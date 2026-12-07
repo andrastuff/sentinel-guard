@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"mime"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strconv"
 	"strings"
@@ -71,11 +72,11 @@ func (e *Email) Send(ctx context.Context, subject, body string) error {
 			return errors.New("smtp authentication failed (periksa SMTP_USERNAME/SMTP_PASSWORD)")
 		}
 	}
-	if err := client.Mail(e.cfg.From); err != nil {
+	if err := client.Mail(envelope(e.cfg.From)); err != nil {
 		return fmt.Errorf("smtp MAIL FROM: %w", scrubErr(err))
 	}
 	for _, to := range e.cfg.To {
-		if err := client.Rcpt(to); err != nil {
+		if err := client.Rcpt(envelope(to)); err != nil {
 			return fmt.Errorf("smtp RCPT TO: %w", scrubErr(err))
 		}
 	}
@@ -97,11 +98,11 @@ func (e *Email) message(subject, body string) []byte {
 	var id [12]byte
 	_, _ = rand.Read(id[:])
 	domain := "sentinel-guard.local"
-	if _, d, ok := strings.Cut(e.cfg.From, "@"); ok {
-		domain = strings.Trim(d, "> ")
+	if _, d, ok := strings.Cut(envelope(e.cfg.From), "@"); ok {
+		domain = d
 	}
 	headers := []string{
-		"From: " + e.cfg.From,
+		"From: " + headerAddr(e.cfg.From),
 		"To: " + strings.Join(e.cfg.To, ", "),
 		"Subject: " + mime.QEncoding.Encode("utf-8", subject),
 		"Date: " + time.Now().Format(time.RFC1123Z),
@@ -129,4 +130,21 @@ func scrubErr(err error) error {
 		msg = msg[:200]
 	}
 	return errors.New(msg)
+}
+
+// envelope mengembalikan alamat saja ("a@b.c") untuk MAIL FROM/RCPT TO;
+// "Nama <a@b.c>" hanya boleh di header, bukan di amplop SMTP.
+func envelope(addr string) string {
+	if a, err := mail.ParseAddress(addr); err == nil {
+		return a.Address
+	}
+	return strings.TrimSpace(addr)
+}
+
+// headerAddr menulis alamat untuk header From dengan nama yang di-encode bila perlu.
+func headerAddr(addr string) string {
+	if a, err := mail.ParseAddress(addr); err == nil {
+		return a.String()
+	}
+	return addr
 }
