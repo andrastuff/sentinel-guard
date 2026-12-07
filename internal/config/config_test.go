@@ -334,3 +334,9 @@ func TestRulesConf(t *testing.T) {
 		t.Fatal("invalid rules.conf must be rejected")
 	}
 }
+
+func TestLegacyPathDiffers(t *testing.T) {
+	if LegacyPath == DefaultPath || !strings.HasSuffix(LegacyPath, "/sentinel.env") {
+		t.Fatalf("LegacyPath = %q, DefaultPath = %q", LegacyPath, DefaultPath)
+	}
+}

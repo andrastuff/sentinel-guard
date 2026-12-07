@@ -21,7 +21,7 @@ const (
 	DefaultPath = "/etc/sentinel-guard/sentinel.conf"
 	// LegacyPath adalah nama lama: dibaca bila sentinel.conf belum ada,
 	// dan diganti namanya oleh sentinel install.
-	LegacyPath = "/etc/sentinel-guard/sentinel.conf"
+	LegacyPath = "/etc/sentinel-guard/sentinel.env"
 	// RulesName adalah daftar aturan di folder yang sama dengan sentinel.conf.
 	RulesName    = "rules.conf"
 	maxTokenSize = 4096
