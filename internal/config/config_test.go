@@ -230,3 +230,13 @@ func matchAnyRe(t *testing.T, patterns []string, s string) bool {
 	}
 	return false
 }
+
+func TestMissingSecretFileWarnsInsteadOfFailing(t *testing.T) {
+	cfg, err := load(t, fakeHost(t), "SMTP_HOST=smtp.example.test\nSMTP_FROM=a@example.test\nSMTP_TO=b@example.test\nSMTP_USERNAME=u\nSMTP_PASSWORD_FILE=belum-ada\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Env["SMTP_PASSWORD"] != "" || len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "SMTP_PASSWORD_FILE") {
+		t.Fatalf("warnings %v", cfg.Warnings)
+	}
+}

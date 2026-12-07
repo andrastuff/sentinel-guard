@@ -34,9 +34,9 @@ var Keys = []Key{
 	{Group: "Email (SMTP)", Name: "SMTP_HOST", Help: "Kosong = email mati. Pakai akun pengirim KHUSUS alert, bukan SMTP aplikasi."},
 	{Group: "Email (SMTP)", Name: "SMTP_PORT", Help: "Kosong = 587 (starttls), 465 (tls), 25 (none)."},
 	{Group: "Email (SMTP)", Name: "SMTP_TLS", Default: "starttls", Help: "starttls | tls | none (none hanya untuk relay lokal tanpa login)."},
-	{Group: "Email (SMTP)", Name: "SMTP_USERNAME"},
-	{Group: "Email (SMTP)", Name: "SMTP_PASSWORD", Secret: true},
-	{Group: "Email (SMTP)", Name: "SMTP_FROM", Help: "Contoh: Sentinel <sentinel@example.com>"},
+	{Group: "Email (SMTP)", Name: "SMTP_USERNAME", Help: "Akun pengirim, mis. alamat Gmail khusus alert."},
+	{Group: "Email (SMTP)", Name: "SMTP_PASSWORD", Secret: true, Help: "Gmail: app password (bukan password akun). Lebih aman lewat file: SMTP_PASSWORD_FILE=smtp_password (relatif ke file ini, izin 600)."},
+	{Group: "Email (SMTP)", Name: "SMTP_FROM", Help: "Kosong = Sentinel <SMTP_USERNAME>. Contoh: Sentinel <sentinel@example.com>"},
 	{Group: "Email (SMTP)", Name: "SMTP_TO", Help: "Penerima, dipisah koma."},
 
 	{Group: "Pemantau dari luar", Name: "DEADMAN_URL", Secret: true, Help: "URL ping HTTPS (mis. healthchecks.io). Bila agen mati, layanan itu yang memberi tahu. Sangat disarankan."},

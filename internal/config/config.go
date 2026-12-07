@@ -222,14 +222,24 @@ func LoadWith(path string, h Host, lookup func(string) (string, bool)) (Config, 
 	if path != "" {
 		baseDir = filepath.Dir(path)
 	}
-	if err := env.resolveSecretFiles(baseDir); err != nil {
+	missing, err := env.resolveSecretFiles(baseDir)
+	if err != nil {
 		return Config{}, err
+	}
+	// Rahasia yang filenya belum ada mematikan salurannya, bukan agennya.
+	for _, m := range missing {
+		if dep := secretDisables[m]; dep != "" {
+			delete(env, dep)
+		}
 	}
 	cfg := Defaults()
 	cfg.Path = path
 	cfg.Env = env
 	if err := cfg.fromEnv(h, baseDir); err != nil {
 		return Config{}, err
+	}
+	for _, m := range missing {
+		cfg.warn("file rahasia %s_FILE=%s belum ada: %s mati sampai file dibuat", m, env.get(m+"_FILE"), secretOwner[m])
 	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err

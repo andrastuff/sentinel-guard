@@ -50,7 +50,14 @@ systemctl enable --now sentinel-guard
 Semua perintah menerima `-config <path>`; bawaan `/etc/sentinel-guard/sentinel.env`.
 
 ## Konfigurasi
-Format `KEY=nilai`, satu per baris. Variabel environment proses menimpa file. Untuk rahasia boleh `NAMA_FILE=/path` (mis. `SMTP_PASSWORD_FILE`). Key yang salah ketik diperingatkan oleh `doctor`. Daftar lengkap dengan penjelasan: `deploy/example/sentinel.env.example` (dibuat dari registri yang sama dengan kode).
+Format `KEY=nilai`, satu per baris. Variabel environment proses menimpa file. Key yang salah ketik diperingatkan oleh `doctor`.
+
+Rahasia sebaiknya disimpan di file terpisah yang hanya ada di host, supaya `sentinel.env` bisa disimpan dan dikirim ulang tanpa rahasia:
+```sh
+SMTP_PASSWORD_FILE=smtp_password          # di sentinel.env; relatif ke folder sentinel.env
+install -m 600 /dev/stdin /etc/sentinel-guard/smtp_password   # tempel, Enter, Ctrl-D
+```
+Berlaku untuk `SMTP_PASSWORD`, `TELEGRAM_BOT_TOKEN`, `DEADMAN_URL`, `WEBHOOK_TOKEN`, `CROWDSEC_API_KEY`. Selama file belum ada, agen tetap jalan dan saluran itu mati (diperingatkan `doctor`). Daftar lengkap dengan penjelasan: `deploy/example/sentinel.env.example` (dibuat dari registri yang sama dengan kode).
 
 Yang paling sering diubah:
 | Variabel | Bawaan | Arti |

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/mail"
 	"net/url"
 	"strconv"
@@ -16,8 +17,10 @@ const maxEnvSize = 64 * 1024
 type Env map[string]string
 
 // resolveSecretFiles mengisi rahasia dari NAME_FILE (mis. LoadCredential systemd)
-// bila NAME kosong. Path relatif dihitung dari folder file .env.
-func (e Env) resolveSecretFiles(baseDir string) error {
+// bila NAME kosong. Path relatif dihitung dari folder file .env. File yang belum
+// ada tidak menghentikan agen: rahasianya dianggap kosong (saluran mati) dan
+// namanya dikembalikan agar doctor bisa memperingatkan.
+func (e Env) resolveSecretFiles(baseDir string) (missing []string, err error) {
 	for _, k := range Keys {
 		if !k.Secret || e.get(k.Name) != "" {
 			continue
@@ -27,12 +30,16 @@ func (e Env) resolveSecretFiles(baseDir string) error {
 			continue
 		}
 		data, err := readLimited(relativeTo(baseDir, path), maxTokenSize)
+		if errors.Is(err, fs.ErrNotExist) {
+			missing = append(missing, k.Name)
+			continue
+		}
 		if err != nil {
-			return fmt.Errorf("read %s_FILE: %w", k.Name, err)
+			return nil, fmt.Errorf("read %s_FILE: %w", k.Name, err)
 		}
 		e[k.Name] = strings.TrimSpace(string(data))
 	}
-	return nil
+	return missing, nil
 }
 
 // LoadEnv membaca file KEY=VALUE sederhana: komentar (#), baris kosong,
@@ -98,6 +105,9 @@ func (e Env) EmailConfig() (*Email, error) {
 		return nil, errors.New("SMTP_PORT must be a port number")
 	}
 	cfg.Port = p
+	if cfg.From == "" && strings.Contains(cfg.Username, "@") {
+		cfg.From = "Sentinel <" + cfg.Username + ">"
+	}
 	if _, err := mail.ParseAddress(cfg.From); err != nil {
 		return nil, errors.New("SMTP_FROM must be an email address")
 	}
@@ -148,4 +158,20 @@ func (e Env) DeadmanURL() (string, error) {
 		return "", errors.New("DEADMAN_URL must be an HTTPS URL without credentials")
 	}
 	return raw, nil
+}
+
+// secretDisables: variabel yang dikosongkan bila file rahasianya belum ada,
+// supaya saluran itu mati dengan rapi alih-alih membuat konfigurasi tidak valid.
+var secretDisables = map[string]string{
+	"SMTP_PASSWORD":      "SMTP_HOST",
+	"TELEGRAM_BOT_TOKEN": "TELEGRAM_CHAT_ID",
+	"WEBHOOK_TOKEN":      "WEBHOOK_URL",
+}
+
+var secretOwner = map[string]string{
+	"SMTP_PASSWORD":      "email",
+	"TELEGRAM_BOT_TOKEN": "Telegram",
+	"WEBHOOK_TOKEN":      "webhook",
+	"DEADMAN_URL":        "dead-man",
+	"CROWDSEC_API_KEY":   "sumber crowdsec",
 }
