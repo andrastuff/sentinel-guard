@@ -48,7 +48,8 @@ const (
 	crowdsecMaxAlertLookups = 20
 	crowdsecStartupLimit    = 64 << 20 // startup=true memuat seluruh blocklist komunitas
 	crowdsecDeltaLimit      = 16 << 20
-	crowdsecAlertsLimit     = 2 << 20
+	crowdsecAlertsLimit     = 8 << 20
+	crowdsecUserAgent       = "sentinel-guard/0.2"
 
 	// State stream yang sudah memiliki baseline.
 	crowdsecStreamState = `{"init":true}`
@@ -130,7 +131,7 @@ func (c *CrowdSec) get(ctx context.Context, path string, limit int64, out any) e
 	}
 	req.Header.Set("X-Api-Key", c.APIKey)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "sentinel-guard")
+	req.Header.Set("User-Agent", crowdsecUserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		var ue *url.Error
@@ -515,8 +516,12 @@ func (c *CrowdSec) fetchAlertsForDecisions(ctx context.Context, kept []keptCrowd
 		seenIP[ip] = true
 		alerts, err := c.fetchAlertsByIP(ctx, ip, login, pass)
 		if err != nil {
-			// Best-effort: kegagalan enrichment tidak boleh membatalkan deteksi keputusan.
-			return out
+			if ctx.Err() != nil {
+				return out
+			}
+			// Best-effort per IP: satu IP yang gagal (mis. payload sangat besar)
+			// tidak boleh membatalkan enrichment IP berikutnya.
+			continue
 		}
 		if len(alerts) > 0 {
 			out[ip] = alerts
@@ -565,7 +570,7 @@ func (c *CrowdSec) watcherLogin(ctx context.Context, login, pass string) (string
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "sentinel-guard")
+	req.Header.Set("User-Agent", crowdsecUserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", errors.New("crowdsec: watcher login transport error")
@@ -591,7 +596,7 @@ func (c *CrowdSec) getWithBearer(ctx context.Context, path, token string, limit 
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "sentinel-guard")
+	req.Header.Set("User-Agent", crowdsecUserAgent)
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return 0, errors.New("crowdsec: alerts request failed")

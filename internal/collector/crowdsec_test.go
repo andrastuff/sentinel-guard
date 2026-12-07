@@ -282,9 +282,14 @@ func TestCrowdSecAlertEnrichmentAndFallback(t *testing.T) {
 	loginCalls := 0
 	alertCalls := 0
 	_, c := newFakeLAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("User-Agent"), "sentinel-guard/") {
+			http.Error(w, "bad user agent", http.StatusUnauthorized)
+			return
+		}
 		switch r.URL.Path {
 		case "/v1/decisions/stream":
 			writeJSON(t, w, map[string]any{"new": []map[string]any{
+				decision(30005, "crowdsec", "crowdsecurity/ssh-bf", "198.51.100.1"),
 				decision(30006, "crowdsec", "crowdsecurity/http-admin-interface-probing", "45.138.12.41"),
 				decision(30007, "crowdsec", "crowdsecurity/http-probing", "198.51.100.2"),
 			}})
@@ -298,27 +303,24 @@ func TestCrowdSecAlertEnrichmentAndFallback(t *testing.T) {
 			writeJSON(t, w, map[string]any{"token": fmt.Sprintf("jwt-token-%d", loginCalls)})
 		case "/v1/alerts":
 			alertCalls++
-			if alertCalls == 1 && r.Header.Get("Authorization") == "Bearer jwt-token-1" {
-				// Uji refresh token saat 401 di panggilan pertama.
-				if ip := r.URL.Query().Get("ip"); ip == "45.138.12.41" {
-					w.Header().Set("Content-Type", "application/json")
-					writeJSON(t, w, []map[string]any{{
-						"id": 39, "scenario": "crowdsecurity/http-admin-interface-probing", "events_count": 3,
-						"decisions": []map[string]any{{"id": 30006}},
-						"source":    map[string]any{"cn": "LT"},
-						"meta": []map[string]string{
-							{"key": "method", "value": `["GET"]`},
-							{"key": "status", "value": `["404"]`},
-							{"key": "target_uri", "value": `["/admin/login?token=abc","/admin"]`},
-						},
-						"events": []map[string]any{{
-							"meta": []map[string]string{{"key": "datasource_path", "value": "/var/log/nginx/app.access.log"}},
-						}},
-					}})
-					return
-				}
+			ip := r.URL.Query().Get("ip")
+			if ip == "45.138.12.41" && r.Header.Get("Authorization") == "Bearer jwt-token-1" {
+				writeJSON(t, w, []map[string]any{{
+					"id": 39, "scenario": "crowdsecurity/http-admin-interface-probing", "events_count": 3,
+					"decisions": []map[string]any{{"id": 30006}},
+					"source":    map[string]any{"cn": "LT"},
+					"meta": []map[string]string{
+						{"key": "method", "value": `["GET"]`},
+						{"key": "status", "value": `["404"]`},
+						{"key": "target_uri", "value": `["/admin/login?token=abc","/admin"]`},
+					},
+					"events": []map[string]any{{
+						"meta": []map[string]string{{"key": "datasource_path", "value": "/var/log/nginx/app.access.log"}},
+					}},
+				}})
+				return
 			}
-			// Panggilan kedua sengaja error untuk memastikan fallback tetap aman.
+			// IP pertama/lain sengaja error agar memastikan fallback & lanjut ke IP berikutnya aman.
 			http.Error(w, "alerts down", http.StatusInternalServerError)
 		default:
 			http.NotFound(w, r)
@@ -330,10 +332,10 @@ func TestCrowdSecAlertEnrichmentAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect failed: %v", err)
 	}
-	if len(obs) != 2 {
-		t.Fatalf("want 2 obs, got %d", len(obs))
+	if len(obs) != 3 {
+		t.Fatalf("want 3 obs, got %d", len(obs))
 	}
-	first := obs[0]
+	first := obs[1]
 	if !strings.Contains(first.Title, "Pemindaian berulang ke halaman admin/login") || !strings.Contains(first.Title, "/admin/login?token=***") {
 		t.Fatalf("title not enriched/redacted: %q", first.Title)
 	}
@@ -346,8 +348,9 @@ func TestCrowdSecAlertEnrichmentAndFallback(t *testing.T) {
 		first.Attributes["events_count"] != 3 {
 		t.Errorf("enriched attrs wrong: %+v", first.Attributes)
 	}
-	second := obs[1]
-	if second.Attributes["reason"] == "" {
-		t.Errorf("fallback decision still needs human reason: %+v", second.Attributes)
+	for _, idx := range []int{0, 2} {
+		if obs[idx].Attributes["reason"] == "" {
+			t.Errorf("fallback decision #%d still needs human reason: %+v", idx, obs[idx].Attributes)
+		}
 	}
 }
