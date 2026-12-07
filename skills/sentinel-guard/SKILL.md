@@ -41,9 +41,54 @@ Jalankan perintah berikut di host tujuan lewat koneksi SSH yang terotorisasi (gu
    - `persistence.*` → inspeksi file target (`crontab`, `systemd`, `.env` tanpa membocorkan secret). Alert pada file Sentinel sendiri (`/etc/sentinel-guard/*`, `/opt/sentinel-guard/*`) tepat saat upgrade = self-monitoring; konfirmasi dengan `journalctl -u sentinel-guard`.
    - `web.*` / `applog.*` (`applog.rce_signature`, `applog.decrypt_burst`) → cek IP sumber, endpoint target, serta file baru di direktori public/upload.
    - `crowdsec.*` / `service.vault_*` → baca `reason` & `target_uri` di temuan atau cek `cscli alerts list` / `vault status`.
-5. **Susun laporan & usulkan aksi:**
-   - Pisahkan tegas fakta yang terverifikasi (`TERBUKTI`) dan yang belum dapat dipastikan (`DUGAAN` / `TIDAK DIPERIKSA`).
-   - Jika perlu mitigasi (mis. `sentinel keys remove <fingerprint>`, blokir IP di CrowdSec/firewall, hapus cron berbahaya), tanyakan persetujuan pengguna beserta rencana rollback terlebih dahulu.
+5. **Susun Laporan Standar Cyber Security / SOC (WAJIB):**
+   - **Dilarang** menjawab dengan ringkasan kasual/naratif pendek (mis. "sisanya jinak", "mau saya cek lagi?"). Gunakan format baku **Laporan Triase Keamanan Siber (SOC Security Triage Report)** di bawah.
+   - Pisahkan tegas klasifikasi tiap temuan: `TERBUKTI INSIDEN` / `BENIGN (AKTIVITAS TEROTORISASI)` / `DUGAAN (PERLU VERIFIKASI)` / `GAP KONTROL`.
+   - Untuk setiap temuan/gap, wajib jelaskan **Bukti**, **Dampak & Prasyarat**, **Risiko Jika Tidak Ditanggulangi**, **Rekomendasi**, dan **Target Waktu** (`P0 Segera` / `P1 < 24 jam` / `P2 Pengerasan`).
+   - Jika ada tindakan mitigasi yang mengubah server (mis. `sentinel keys remove <fp>`, blokir IP, hapus cron, ubah `sentinel.conf`), ajukan daftar tindakan + rencana rollback secara terpisah setelah laporan untuk meminta persetujuan pengguna.
+
+## Format Laporan Wajib (Standar Cyber Security / SOC)
+
+Selalu sajikan output dengan struktur berikut:
+
+```markdown
+# Laporan Triase Keamanan — <Host> (<IP/Alias>)
+
+- **Waktu Pemeriksaan:** <YYYY-MM-DD HH:MM TZ>
+- **Jendela Analisis:** <since> s.d. <until>
+- **Metodologi:** Inspeksi Read-Only (`sentinel recent`, `sentinel doctor`, `sentinel keys`, verifikasi host terarah)
+- **Status Risiko Keseluruhan:** `KRITIS` | `TINGGI` | `WASPADA` | `AMAN TERKENDALI` — <alasan singkat 1 kalimat>
+
+## 1. Ringkasan Eksekutif
+<3–5 kalimat formal: ringkas total alert menurut severity, ada/tidaknya indikasi kompromi aktif (`TERBUKTI`), temuan self-monitoring/aktivitas terotorisasi (`BENIGN`), serta kondisi kontrol deteksi utama.>
+
+## 2. Matriks Temuan & Indikator (IOC)
+| ID / Aturan | Severity & Keyakinan | Objek / IOC (IP, Path, Key, PID) | Klasifikasi / Verdict | Ringkasan Dampak |
+|---|---|---|---|---|
+| ... | Critical / Tinggi | ... | `BENIGN (SAH)` / `TERBUKTI INSIDEN` / `DUGAAN` | ... |
+
+## 3. Analisis Forensik per Temuan
+### 3.1 <Judul Temuan> — [`TERBUKTI` / `BENIGN` / `DUGAAN`]
+- **Bukti Teramati:** timestamp, rule_id, hash/fingerprint, log terkait (tanpa secret).
+- **Analisis & Prasyarat:** alasan teknis mengapa termasuk kompromi, anomali, atau aktivitas sah (mis. deploy yang cocok dengan `journalctl` dan SSH key terdaftar).
+- **Risiko Jika Tidak Ditanggulangi:** dampak operasional/keamanan bila dibiarkan.
+
+## 4. Postur Agen & Kontrol Keamanan
+| Kontrol / Komponen | Status | Detail Teknis |
+|---|---|---|
+| Service & Versi | ... | `sentinel-guard` active/inactive, mode, silence status, antrean outbox/webhook |
+| Sumber Telemetri | ... | ssh (`auth.log`/`journald`), auditd, crowdsec, weblog, persistence, dll. |
+| Integritas Akses SSH | ... | `<N>` terdaftar di `known_keys.txt`, `<X>` asing, `<Y>` usang, sesi aktif |
+| Pemantauan Eksternal (`DEADMAN_URL`) | ... | Aktif / MATI |
+
+## 5. Gap & Rencana Tindak Lanjut (Remediation)
+| Prioritas | Gap / Temuan | Rekomendasi Tindakan | Target Waktu | Catatan / Rollback |
+|---|---|---|---|---|
+| `P0` / `P1` / `P2` | ... | ... | Segera / < 24 jam / Terjadwal | ... |
+
+## 6. Cakupan & Keterbatasan
+- Rentang waktu yang diaudit, data yang `TIDAK DIPERIKSA`, dan penegasan bahwa ketiadaan alert pada rentang waktu ini tidak menjamin host bebas insiden di luar cakupan pemeriksaan.
+```
 
 ## Panduan Khusus Viper Pro
 
