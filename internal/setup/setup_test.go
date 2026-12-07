@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	sentinelguard "github.com/andrastuff/sentinel-guard"
 	"github.com/andrastuff/sentinel-guard/internal/config"
 )
 
@@ -56,9 +57,9 @@ func TestRenderGuide(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Path = "/etc/sentinel-guard/sentinel.env"
-	g := RenderGuide(cfg, "test", time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC))
-	for _, want := range []string{"/etc/sentinel-guard/sentinel.env", "/etc/sentinel-guard/PANDUAN.md", "systemctl restart sentinel-guard",
-		"sentinel silence 30m", "sentinel set SMTP_PASSWORD", "BELUM ADA", "sentinel uninstall"} {
+	g := RenderGuide(cfg, "test", time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC), sentinelguard.Readme)
+	for _, want := range []string{"/etc/sentinel-guard/sentinel.env", "BELUM ADA", "## Instalasi", "git clone",
+		"systemctl restart sentinel-guard", "sentinel silence 30m", "sentinel set SMTP_PASSWORD", "sentinel uninstall"} {
 		if !strings.Contains(g, want) {
 			t.Errorf("guide missing %q", want)
 		}

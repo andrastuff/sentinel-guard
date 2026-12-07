@@ -138,3 +138,33 @@ Kode + uji lulus (`-race`), `go vet`/lint bersih, dokumentasi diperbarui bila pe
 
 ## 9. Hubungan dengan penerima
 Penerima adalah konsumen kontrak `schemas/event.v1.json`. Pekerjaan sisi penerima (ingest, korelasi, investigasi, akses) di luar repo ini. Tahap 1–3 agen dapat dikembangkan tanpa penerima memakai `fakesink`.
+
+## 10. Struktur kode, build, kontrak webhook
+
+### Struktur
+```
+cmd/sentinel/        perintah (install, set, keys, doctor, test-notify, silence, scan-once, run)
+internal/config/     registri variabel, profil, deteksi host
+internal/collector/  ssh, persistence, process, listen, weblog, applog, audit, crowdsec, vault
+internal/rules/      rute severity, penggabungan (cooldown + rollup), mode senyap
+internal/setup/      sentinel.env, known_keys, PANDUAN.md, aturan auditd, bouncer CrowdSec
+packaging/           unit systemd (ikut di dalam binary)
+internal/notify/     pengosongan outbox ke saluran
+internal/sink/       email (SMTP), Telegram, dead-man
+internal/alert/      format pesan dan ringkasan
+internal/spool/      SQLite: antrean webhook, outbox, ringkasan, cursor
+schemas/             JSON Schema event v1 (kontrak webhook)
+docs/DETECTIONS.md   katalog aturan
+```
+
+### Build dan uji
+```sh
+go build ./cmd/sentinel && ./sentinel version
+go test ./...
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/sentinel ./cmd/sentinel
+```
+README.md ikut dibundel ke binary (`readme.go`) dan ditulis `sentinel install` sebagai PANDUAN.md di host: README adalah satu-satunya sumber panduan pengguna.
+
+### Kontrak webhook
+`WEBHOOK_URL` (HTTPS) dan `WEBHOOK_TOKEN` mengirim semua event schema v1 sebagai `POST {"events":[...]}` dengan header Bearer. Penerima wajib menjawab `2xx` hanya setelah batch tersimpan, dan men-dedup berdasarkan host + ID event. `400/413/422` membuat Sentinel membagi batch untuk mengisolasi event yang ditolak; `401/403` = masalah token; `429/5xx` dicoba ulang. Antrean di `SENTINEL_STATE_DIR/spool.db` bertahan saat restart.
+

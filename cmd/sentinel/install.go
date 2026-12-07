@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	sentinelguard "github.com/andrastuff/sentinel-guard"
 	"github.com/andrastuff/sentinel-guard/internal/config"
 	"github.com/andrastuff/sentinel-guard/internal/setup"
 	"github.com/andrastuff/sentinel-guard/packaging"
@@ -97,7 +98,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 
 	// 3. Panduan khusus host
 	guide := setup.GuidePath(*path)
-	if err := setup.WriteFileAtomic(guide, []byte(setup.RenderGuide(cfg, version, time.Now())), 0600, false); err != nil {
+	if err := setup.WriteFileAtomic(guide, []byte(setup.RenderGuide(cfg, version, time.Now(), sentinelguard.Readme)), 0600, false); err != nil {
 		return fail(err)
 	}
 	fmt.Fprintln(stdout, "Panduan     :", guide)
