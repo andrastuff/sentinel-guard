@@ -62,7 +62,7 @@ Keputusan dari blocklist komunitas (`CROWDSEC_IGNORE_ORIGINS`, bawaan `CAPI,list
 
 ## Perilaku notifikasi
 - **Rute** per severity: `SENTINEL_ROUTE_CRITICAL/WARN/INFO` (`all`, `telegram`, `email`, `digest`). Bawaan: critical dan warn ke semua saluran, info hanya ke ringkasan.
-- **Critical** dan aturan **realtime** (bawaan: `ssh.login.known`, `web.admin_action`) dikirim saat itu juga ke semua saluran, di mode apa pun dan juga saat mode senyap.
+- **Critical** dan aturan **realtime** (bawaan: `web.admin_action`) dikirim saat itu juga ke semua saluran, di mode apa pun dan juga saat mode senyap. Login SSH tim yang sah (`ssh.login.known`) bawaannya bertingkat `info` (masuk ringkasan harian; tambahkan `realtime` di `rules.conf` bila ingin langsung dikirim).
 - **Warn** dikumpulkan per jendela jam tetap `SENTINEL_WARN_DELAY` (mode medium: 5m; low: ke ringkasan; high: 1m), jadi paling banyak satu pesan warn per jendela.
 - **Penggabungan**: kunci sama dalam `SENTINEL_COOLDOWN` (mode medium: 30m; low: 60m; high: 10m) tidak dikirim ulang. Saat jendela berakhir, satu pesan "Masih berlangsung (+N)" berisi jumlah, rentang waktu, dan IP teratas.
 - **Ringkasan harian** jam `SENTINEL_DIGEST_AT` (zona `SENTINEL_TZ`): semua kejadian 24 jam, dikelompokkan per severity.

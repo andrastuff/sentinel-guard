@@ -22,7 +22,7 @@ var Catalog = []RuleInfo{
 	{ID: "ssh.login.unknown_key", Group: "SSH", Severity: "critical", Help: "Login SSH dengan key di luar daftar tim"},
 	{ID: "ssh.login.password", Group: "SSH", Severity: "critical", Help: "Login SSH memakai password, bukan key"},
 	{ID: "ssh.login.loopback", Group: "SSH", Severity: "critical", Help: "Login SSH dari localhost (tanda naik dari webshell ke root)"},
-	{ID: "ssh.login.known", Group: "SSH", Severity: "info", Realtime: true, Help: "Login SSH dengan key tim (login pertama per user/IP langsung dikirim, pengulangan masuk ringkasan)"},
+	{ID: "ssh.login.known", Group: "SSH", Severity: "info", Help: "Login SSH dengan key tim (masuk ringkasan harian & sentinel recent)"},
 	{ID: "persistence.ssh_key_unknown", Group: "SSH", Severity: "critical", Help: "Key baru di authorized_keys yang tidak ada di daftar tim"},
 
 	{ID: "persistence.ioc", Group: "File penting", Severity: "critical", Help: "Isi file cocok dengan pola backdoor/webshell"},

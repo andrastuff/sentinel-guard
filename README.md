@@ -154,8 +154,8 @@ Satu aturan per baris: `<aturan>  <tingkat>  [realtime]`. Di atas setiap baris a
 # Login SSH dengan key di luar daftar tim
 ssh.login.unknown_key            critical
 
-# Login SSH dengan key tim (login pertama per user/IP langsung dikirim, pengulangan masuk ringkasan)
-ssh.login.known                  info  realtime
+# Login SSH dengan key tim (masuk ringkasan harian & sentinel recent; tambahkan realtime bila perlu langsung)
+ssh.login.known                  info
 
 # Satu IP mengirim request sangat banyak (pemindaian)
 #web.scan                        auto              <- # di awal = aturan dimatikan
@@ -169,7 +169,7 @@ ssh.login.known                  info  realtime
 
 | Kelompok | Aturan |
 |---|---|
-| SSH | login dengan key asing (`ssh.login.unknown_key`), login dengan password (`ssh.login.password`), login dari localhost (`ssh.login.loopback`), key baru di authorized_keys (`persistence.ssh_key_unknown`), **setiap login tim** (`ssh.login.known`, realtime) |
+| SSH | login dengan key asing (`ssh.login.unknown_key`), login dengan password (`ssh.login.password`), login dari localhost (`ssh.login.loopback`), key baru di authorized_keys (`persistence.ssh_key_unknown`) |
 | File dan sistem | isi file cocok pola backdoor (`persistence.ioc`); perubahan sshd_config, sudoers, PAM, user/password, ld.so.preload, skrip startup, modul kernel, log sistem, aturan audit (`audit.*`, `persistence.modified` untuk file kritis) |
 | Proses | program dari /tmp (`process.tmp_exec`), file setuid di /tmp (`process.tmp_setuid`), shell atau alat jaringan dijalankan user web (`process.unexpected_user`, `audit.web_exec`) |
 | Web dan aplikasi | webshell dijawab sukses (`web.ioc_hit`), file .php selain index.php dijalankan (`web.php_exec`), `.env`/`.git`/bucket diakses dari luar (`web.sensitive_ok`), RCE di log aplikasi (`applog.rce_signature`), **aksi admin** seperti buat admin atau reset password (`web.admin_action`, realtime) |

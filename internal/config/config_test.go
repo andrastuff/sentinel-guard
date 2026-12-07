@@ -286,19 +286,20 @@ func TestRulesConf(t *testing.T) {
 	if err := os.WriteFile(conf, []byte("TELEGRAM_BOT_TOKEN=t\nTELEGRAM_CHAT_ID=1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// bawaan tanpa rules.conf: login SSH tim realtime
+	// bawaan tanpa rules.conf: web.admin_action realtime, login SSH tim masuk ringkasan harian
 	cfg, err := LoadWith(conf, h, noEnv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Rules.Realtime["ssh.login.known"] || len(cfg.Rules.Severity) != 0 {
+	if !cfg.Rules.Realtime["web.admin_action"] || cfg.Rules.Realtime["ssh.login.known"] || len(cfg.Rules.Severity) != 0 {
 		t.Fatalf("defaults: %v %v", cfg.Rules.Realtime, cfg.Rules.Severity)
 	}
-	// render, lalu pengguna mematikan web.scan, menaikkan network.listen_new, dan mematikan realtime login
+	// render, lalu pengguna mematikan web.scan, menaikkan network.listen_new, mematikan realtime admin, dan menyalakan realtime login
 	text := RenderRules(nil)
 	text = strings.Replace(text, "\nweb.scan ", "\n#web.scan ", 1)
 	text = regexp.MustCompile(`(?m)^network\.listen_new\s+warn$`).ReplaceAllString(text, "network.listen_new critical")
-	text = regexp.MustCompile(`(?m)^(ssh\.login\.known\s+info)\s+realtime$`).ReplaceAllString(text, "$1")
+	text = regexp.MustCompile(`(?m)^(web\.admin_action\s+auto)\s+realtime$`).ReplaceAllString(text, "$1")
+	text = regexp.MustCompile(`(?m)^(ssh\.login\.known\s+info)$`).ReplaceAllString(text, "$1  realtime")
 	if err := os.WriteFile(filepath.Join(dir, RulesName), []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +308,7 @@ func TestRulesConf(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := cfg.Rules.Severity
-	if s["web.scan"] != "off" || s["network.listen_new"] != "critical" || cfg.Rules.Realtime["ssh.login.known"] {
+	if s["web.scan"] != "off" || s["network.listen_new"] != "critical" || cfg.Rules.Realtime["web.admin_action"] || !cfg.Rules.Realtime["ssh.login.known"] {
 		t.Fatalf("rules.conf not applied: %v %v", s, cfg.Rules.Realtime)
 	}
 	if _, set := s["web.sensitive_ok"]; set {

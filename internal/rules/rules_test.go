@@ -176,3 +176,51 @@ func TestWarnWindowsAreAligned(t *testing.T) {
 		}
 	}
 }
+
+func TestOverrideAndRolloverClearStickyCooldownSeverity(t *testing.T) {
+	now := time.Now()
+	// Simulasi state lama dari spool.db dengan ssh.login.known = warn.
+	old := engine("email")
+	_, err := old.Decide([]collector.Observation{obs("ssh.login.known", event.Warn, "root|1.2.3.4|k", "Login SSH")}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := old.Decide([]collector.Observation{obs("ssh.login.known", event.Warn, "root|1.2.3.4|k", "Login SSH")}, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved string
+	for _, c := range b.Cursors {
+		if c.Source == StateSource {
+			saved = c.Value
+		}
+	}
+
+	// 1. Rollover window ke jendela berikutnya tidak mewariskan "warn" lama bila kejadian baru adalah "info".
+	restarted := engine("email")
+	restarted.Routes[event.Info] = Route{Digest: true}
+	restarted.Load(saved)
+	// Jendela pertama berakhir dan mengirim rollup warn lama, lalu reset Severity jendela baru ke kosong.
+	tick1, err := restarted.Tick(now.Add(restarted.Cooldown + time.Minute))
+	if err != nil || len(tick1.Outbox) != 1 {
+		t.Fatalf("expected old window rollup once, got %+v err=%v", tick1.Outbox, err)
+	}
+	// Kejadian berikutnya datang sebagai info: tidak boleh terangkat kembali ke warn.
+	if _, err := restarted.Decide([]collector.Observation{obs("ssh.login.known", event.Info, "root|1.2.3.4|k", "Login SSH")}, now.Add(restarted.Cooldown+2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	tick2, err := restarted.Tick(now.Add(2*restarted.Cooldown + 3*time.Minute))
+	if err != nil || len(tick2.Outbox) != 0 {
+		t.Fatalf("new window info rollup must stay info (digest only), got outbox=%+v err=%v", tick2.Outbox, err)
+	}
+
+	// 2. Override eksplisit (mis. ssh.login.known=info) langsung menurunkan state warn lama saat Load().
+	withOverride := engine("email")
+	withOverride.Routes[event.Info] = Route{Digest: true}
+	withOverride.Overrides = map[string]string{"ssh.login.known": "info"}
+	withOverride.Load(saved)
+	tickOv, err := withOverride.Tick(now.Add(withOverride.Cooldown + time.Minute))
+	if err != nil || len(tickOv.Outbox) != 0 {
+		t.Fatalf("override=info must downgrade persisted warn immediately, got %+v err=%v", tickOv.Outbox, err)
+	}
+}

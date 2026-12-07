@@ -79,6 +79,19 @@ func (e *Engine) Load(raw string) {
 	if raw != "" {
 		_ = json.Unmarshal([]byte(raw), &e.state)
 	}
+	for k, c := range e.state {
+		if c == nil {
+			delete(e.state, k)
+			continue
+		}
+		if ov, ok := e.Overrides[c.RuleID]; ok {
+			if ov == "off" {
+				delete(e.state, k)
+			} else if ov != "" {
+				c.Severity = ov
+			}
+		}
+	}
 }
 
 // Decide mengubah observasi menjadi batch spool (tanpa cursor collector).
@@ -144,7 +157,14 @@ func (e *Engine) Decide(obs []collector.Observation, now time.Time) (spool.Batch
 		}
 		if c := e.state[key]; c != nil && now.Before(c.Until) {
 			c.Suppressed++
-			c.Last, c.Title, c.Severity = now, title, string(maxSeverity(event.Severity(c.Severity), sev))
+			c.Last, c.Title = now, title
+			if ov, hasOv := e.Overrides[o.RuleID]; hasOv && ov != "" {
+				c.Severity = string(sev)
+			} else if c.Severity == "" {
+				c.Severity = string(sev)
+			} else {
+				c.Severity = string(maxSeverity(event.Severity(c.Severity), sev))
+			}
 			trackIP(c, attrs)
 			continue
 		}
@@ -187,6 +207,18 @@ func (e *Engine) Tick(now time.Time) (spool.Batch, error) {
 			continue
 		}
 		sev := event.Severity(c.Severity)
+		if ov, hasOv := e.Overrides[c.RuleID]; hasOv {
+			if ov == "off" {
+				delete(e.state, key)
+				continue
+			}
+			if ov != "" {
+				sev = event.Severity(ov)
+			}
+		}
+		if sev == "" {
+			sev = event.Info
+		}
 		route := e.Routes[sev]
 		attrs := map[string]any{
 			"kejadian_tertahan": c.Suppressed,
@@ -201,12 +233,12 @@ func (e *Engine) Tick(now time.Time) (spool.Batch, error) {
 			return spool.Batch{}, err
 		}
 		a := alert.Alert{
-			Host: e.Host, EventID: id, RuleID: c.RuleID, Type: "rollup", Severity: c.Severity,
+			Host: e.Host, EventID: id, RuleID: c.RuleID, Type: "rollup", Severity: string(sev),
 			Title:      collector.Clean(fmt.Sprintf("Masih berlangsung (+%d): %s", c.Suppressed, c.Title), 200),
 			OccurredAt: now, Attributes: attrs, Suppressed: c.Suppressed, Rollup: true,
 		}
-		// Jendela baru: aktivitas lanjutan digabung ke ringkasan berikutnya.
-		e.state[key] = &cool{Until: now.Add(e.Cooldown), RuleID: c.RuleID, Severity: c.Severity, Title: c.Title, First: now, Last: now}
+		// Jendela baru: kosongkan severity agar jendela berikutnya memakai tingkat terbaru.
+		e.state[key] = &cool{Until: now.Add(e.Cooldown), RuleID: c.RuleID, Title: c.Title, First: now, Last: now}
 		if entry, ok := toHistoryEntry(a); ok {
 			b.History = append(b.History, entry)
 		}
