@@ -81,7 +81,8 @@ func BuildCollectors(cfg config.Config) ([]collector.Collector, error) {
 	}
 	if c.CrowdSec.Enabled {
 		out = append(out, &collector.CrowdSec{LAPI: c.CrowdSec.LAPI, APIKey: c.CrowdSec.APIKey,
-			IgnoreOrigins: c.CrowdSec.IgnoreOrigins, Interval: c.CrowdSec.Every})
+			AlertsCredsPath: collector.DefaultCrowdSecAlertsCreds,
+			IgnoreOrigins:   c.CrowdSec.IgnoreOrigins, Interval: c.CrowdSec.Every})
 	}
 	if c.Vault.Enabled {
 		out = append(out, &collector.Vault{Addr: c.Vault.Addr, Interval: c.Vault.Every, Client: &http.Client{Timeout: 5 * time.Second}})

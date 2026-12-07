@@ -52,5 +52,5 @@ else
   scp -q "${FILES[@]}" "$TARGET:$STAGE/"
 fi
 
-echo "== pasang"
-ssh "$TARGET" "bash $STAGE/install.sh $STAGE ${OPTS[*]:-}; rc=\$?; rm -rf $STAGE; exit \$rc"
+echo "== pasang (mode senyap 5m agar warn/info tidak spam)"
+ssh "$TARGET" "if command -v sentinel >/dev/null 2>&1; then sentinel silence 5m deploy >/dev/null 2>&1 || true; fi; bash $STAGE/install.sh $STAGE ${OPTS[*]:-}; rc=\$?; rm -rf $STAGE; exit \$rc"

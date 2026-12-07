@@ -1,14 +1,17 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -26,17 +29,26 @@ import (
 // posisi pull per bouncer, jadi panggilan stream startup=false hanya
 // mengembalikan delta sejak pull sebelumnya.
 type CrowdSec struct {
-	LAPI          string       // mis. http://127.0.0.1:8080
-	APIKey        string       // rahasia: jangan pernah masuk ke error, judul, atribut, atau log
-	IgnoreOrigins []string     // tanpa beda huruf besar/kecil; nil = CAPI,lists
-	Client        *http.Client // nil = client dengan timeout 10 detik
-	Interval      time.Duration
+	LAPI            string       // mis. http://127.0.0.1:8080
+	APIKey          string       // rahasia: jangan pernah masuk ke error, judul, atribut, atau log
+	AlertsCredsPath string       // opsional: path local_api_credentials.yaml untuk mengambil detail alert lokal
+	IgnoreOrigins   []string     // tanpa beda huruf besar/kecil; nil = CAPI,lists
+	Client          *http.Client // nil = client dengan timeout 10 detik
+	Interval        time.Duration
+
+	watcherToken string
 }
 
 const (
-	crowdsecMaxObs       = 200
-	crowdsecStartupLimit = 64 << 20 // startup=true memuat seluruh blocklist komunitas
-	crowdsecDeltaLimit   = 16 << 20
+	// DefaultCrowdSecAlertsCreds adalah kredensial watcher lokal bawaan CrowdSec
+	// untuk membaca metadata alert (target_uri, method, status, events_count).
+	DefaultCrowdSecAlertsCreds = "/etc/crowdsec/local_api_credentials.yaml"
+
+	crowdsecMaxObs          = 200
+	crowdsecMaxAlertLookups = 20
+	crowdsecStartupLimit    = 64 << 20 // startup=true memuat seluruh blocklist komunitas
+	crowdsecDeltaLimit      = 16 << 20
+	crowdsecAlertsLimit     = 2 << 20
 
 	// State stream yang sudah memiliki baseline.
 	crowdsecStreamState = `{"init":true}`
@@ -85,7 +97,7 @@ func (c *CrowdSec) Collect(ctx context.Context, prev string, _ time.Time) ([]Obs
 		if err := c.get(ctx, "/v1/decisions", crowdsecStartupLimit, &list); err != nil {
 			return nil, prev, err
 		}
-		return c.observe(list), prev, nil
+		return c.observe(ctx, list), prev, nil
 	case !st.Init:
 		// Baseline: ambil semua keputusan aktif agar LAPI mencatat posisi
 		// bouncer ini, tetapi jangan laporkan apa pun.
@@ -99,7 +111,7 @@ func (c *CrowdSec) Collect(ctx context.Context, prev string, _ time.Time) ([]Obs
 		if err := c.get(ctx, "/v1/decisions/stream?startup=false", crowdsecDeltaLimit, &s); err != nil {
 			return nil, prev, err
 		}
-		return c.observe(s.New), prev, nil
+		return c.observe(ctx, s.New), prev, nil
 	}
 }
 
@@ -161,67 +173,484 @@ func (c *CrowdSec) ignored(origin string) bool {
 	return false
 }
 
-func (c *CrowdSec) observe(decisions []crowdsecDecision) []Observation {
-	var obs []Observation
+type keptCrowdSecDecision struct {
+	d      crowdsecDecision
+	origin string
+	sev    event.Severity
+}
+
+func (c *CrowdSec) observe(ctx context.Context, decisions []crowdsecDecision) []Observation {
+	var kept []keptCrowdSecDecision
 	for _, d := range decisions {
 		origin := Clean(strings.TrimSpace(d.Origin), 32)
 		if c.ignored(origin) {
 			continue
 		}
-		obs = append(obs, crowdsecObservation(d, origin))
+		_, sev, _ := crowdsecRule(d.Scenario, origin)
+		kept = append(kept, keptCrowdSecDecision{d: d, origin: origin, sev: sev})
 	}
-	if len(obs) <= crowdsecMaxObs {
-		return obs
-	}
-	// Prioritaskan severity tertinggi agar eksploit tidak terpotong.
-	rank := map[event.Severity]int{event.Critical: 0, event.Warn: 1, event.Info: 2}
-	sort.SliceStable(obs, func(i, j int) bool { return rank[obs[i].Severity] < rank[obs[j].Severity] })
-	rest := obs[crowdsecMaxObs:]
-	counts := map[string]int{}
-	for _, o := range rest {
-		counts[o.Attributes["scenario"].(string)]++
-	}
-	scenarios := make([]string, 0, len(counts))
-	for s := range counts {
-		scenarios = append(scenarios, s)
-	}
-	sort.Slice(scenarios, func(i, j int) bool {
-		if counts[scenarios[i]] != counts[scenarios[j]] {
-			return counts[scenarios[i]] > counts[scenarios[j]]
+	var overflowObs *Observation
+	if len(kept) > crowdsecMaxObs {
+		// Prioritaskan severity tertinggi agar eksploit tidak terpotong.
+		rank := map[event.Severity]int{event.Critical: 0, event.Warn: 1, event.Info: 2}
+		sort.SliceStable(kept, func(i, j int) bool { return rank[kept[i].sev] < rank[kept[j].sev] })
+		rest := kept[crowdsecMaxObs:]
+		kept = kept[:crowdsecMaxObs]
+		counts := map[string]int{}
+		for _, k := range rest {
+			counts[Clean(k.d.Scenario, 160)]++
 		}
-		return scenarios[i] < scenarios[j]
-	})
-	if len(scenarios) > 5 {
-		scenarios = scenarios[:5]
+		scenarios := make([]string, 0, len(counts))
+		for s := range counts {
+			scenarios = append(scenarios, s)
+		}
+		sort.Slice(scenarios, func(i, j int) bool {
+			if counts[scenarios[i]] != counts[scenarios[j]] {
+				return counts[scenarios[i]] > counts[scenarios[j]]
+			}
+			return scenarios[i] < scenarios[j]
+		})
+		if len(scenarios) > 5 {
+			scenarios = scenarios[:5]
+		}
+		top := make([]string, len(scenarios))
+		for i, s := range scenarios {
+			top[i] = s + " (" + strconv.Itoa(counts[s]) + ")"
+		}
+		o := Observation{Type: "crowdsec", RuleID: "crowdsec.overflow", Severity: event.Warn, Key: "crowdsec.overflow",
+			Title:      Clean(fmt.Sprintf("CrowdSec: %d keputusan lain tidak ditampilkan (batas %d per putaran)", len(rest), crowdsecMaxObs), maxTitle),
+			Attributes: map[string]any{"remaining": len(rest), "top_scenarios": Clean(strings.Join(top, ", "), maxAttr)}}
+		overflowObs = &o
 	}
-	top := make([]string, len(scenarios))
-	for i, s := range scenarios {
-		top[i] = s + " (" + strconv.Itoa(counts[s]) + ")"
+
+	alertsByIP := c.fetchAlertsForDecisions(ctx, kept)
+	obs := make([]Observation, 0, len(kept)+1)
+	for _, k := range kept {
+		a := matchCrowdSecAlert(k.d, alertsByIP[strings.TrimSpace(k.d.Value)])
+		obs = append(obs, crowdsecObservation(k.d, k.origin, a))
 	}
-	overflow := Observation{Type: "crowdsec", RuleID: "crowdsec.overflow", Severity: event.Warn, Key: "crowdsec.overflow",
-		Title:      Clean(fmt.Sprintf("CrowdSec: %d keputusan lain tidak ditampilkan (batas %d per putaran)", len(rest), crowdsecMaxObs), maxTitle),
-		Attributes: map[string]any{"remaining": len(rest), "top_scenarios": Clean(strings.Join(top, ", "), maxAttr)}}
-	return append(obs[:crowdsecMaxObs:crowdsecMaxObs], overflow)
+	if overflowObs != nil {
+		obs = append(obs, *overflowObs)
+	}
+	return obs
 }
 
-func crowdsecObservation(d crowdsecDecision, origin string) Observation {
+type crowdsecAlertKV struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+type crowdsecAlertEvent struct {
+	Meta []crowdsecAlertKV `json:"meta"`
+}
+
+type crowdsecAlert struct {
+	ID          int64                `json:"id"`
+	Scenario    string               `json:"scenario"`
+	Message     string               `json:"message"`
+	EventsCount int                  `json:"events_count"`
+	Decisions   []crowdsecDecision   `json:"decisions"`
+	Meta        []crowdsecAlertKV    `json:"meta"`
+	Events      []crowdsecAlertEvent `json:"events"`
+	Source      struct {
+		CN     string `json:"cn"`
+		ASName string `json:"as_name"`
+	} `json:"source"`
+}
+
+func crowdsecRule(scenario, origin string) (string, event.Severity, string) {
+	switch {
+	case strings.EqualFold(origin, "cscli") || strings.EqualFold(origin, "console"):
+		return "crowdsec.decision_manual", event.Info, "CrowdSec (manual " + origin + ")"
+	case crowdsecExploit.MatchString(scenario):
+		return "crowdsec.decision_exploit", event.Critical, "CrowdSec EKSPLOIT"
+	default:
+		return "crowdsec.decision", event.Warn, "CrowdSec"
+	}
+}
+
+func crowdsecObservation(d crowdsecDecision, origin string, al *crowdsecAlert) Observation {
 	scenario := Clean(d.Scenario, 160)
 	value := Clean(d.Value, 64)
 	scope := Clean(d.Scope, 32)
 	typ := Clean(d.Type, 32)
 	dur := crowdsecDuration(d.Duration)
 
-	rule, sev, prefix := "crowdsec.decision", event.Warn, "CrowdSec"
-	switch {
-	case strings.EqualFold(origin, "cscli") || strings.EqualFold(origin, "console"):
-		rule, sev, prefix = "crowdsec.decision_manual", event.Info, "CrowdSec (manual "+origin+")"
-	case crowdsecExploit.MatchString(scenario):
-		rule, sev, prefix = "crowdsec.decision_exploit", event.Critical, "CrowdSec EKSPLOIT"
+	rule, sev, prefix := crowdsecRule(scenario, origin)
+	baseReason := crowdsecReason(scenario, origin)
+	attrs := map[string]any{
+		"ip":          value,
+		"scope":       scope,
+		"type":        typ,
+		"duration":    dur,
+		"scenario":    scenario,
+		"origin":      origin,
+		"decision_id": d.ID,
+		"reason":      baseReason,
 	}
+
 	title := fmt.Sprintf("%s: %s %s %s selama %s (%s)", prefix, typ, scope, value, dur, scenario)
-	return Observation{Type: "crowdsec", RuleID: rule, Severity: sev, Key: rule + "|" + scenario, Title: Clean(title, maxTitle),
-		Attributes: map[string]any{"ip": value, "scope": scope, "type": typ, "duration": dur, "scenario": scenario,
-			"origin": origin, "decision_id": d.ID}}
+	if al != nil {
+		detail, titleDetail := enrichCrowdSecAttrs(attrs, al)
+		if detail != "" {
+			attrs["reason"] = Clean(baseReason+" ("+detail+")", maxAttr)
+		}
+		if titleDetail != "" {
+			title = fmt.Sprintf("%s: %s %s %s selama %s — %s (%s)", prefix, typ, scope, value, dur, baseReason, titleDetail)
+		}
+	}
+	return Observation{
+		Type:       "crowdsec",
+		RuleID:     rule,
+		Severity:   sev,
+		Key:        rule + "|" + scenario,
+		Title:      Clean(title, maxTitle),
+		Attributes: attrs,
+	}
+}
+
+var crowdsecScenarioReasons = map[string]string{
+	"http-admin-interface-probing":   "Pemindaian berulang ke halaman admin/login",
+	"http-probing":                   "Pemindaian massal path HTTP (banyak 404/error)",
+	"http-sensitive-files":           "Percobaan akses file sensitif (.env, .git, backup, config)",
+	"http-backdoors-attempts":        "Percobaan akses path webshell atau backdoor",
+	"http-bad-user-agent":            "Request memakai User-Agent scanner/bot eksploitasi",
+	"http-path-traversal-probing":    "Percobaan path traversal (../)",
+	"http-sqli-probing":              "Percobaan SQL injection pada request HTTP",
+	"http-xss-probing":               "Percobaan Cross-Site Scripting (XSS)",
+	"http-crawl-non_statics":         "Crawling agresif ke banyak endpoint non-statis",
+	"http-open-proxy":                "Percobaan penyalahgunaan server sebagai open proxy",
+	"http-generic-bf":                "Brute-force HTTP berulang",
+	"http-dos-invalid-http-requests": "Banjir request HTTP tidak valid",
+	"ssh-bf":                         "Brute-force login SSH berulang",
+	"ssh-slow-bf":                    "Brute-force login SSH bertempo lambat",
+}
+
+func crowdsecReason(scenario, origin string) string {
+	if strings.EqualFold(origin, "cscli") || strings.EqualFold(origin, "console") {
+		return Clean("Diblokir manual melalui "+origin, maxAttr)
+	}
+	s := strings.TrimSpace(scenario)
+	name := s
+	if _, after, ok := strings.Cut(s, "/"); ok {
+		name = after
+	}
+	lower := strings.ToLower(name)
+	if r, ok := crowdsecScenarioReasons[lower]; ok {
+		return r
+	}
+	switch {
+	case strings.Contains(lower, "cve-"):
+		return Clean("Percobaan eksploitasi celah CVE ("+name+")", maxAttr)
+	case strings.Contains(lower, "probing") || strings.Contains(lower, "scan"):
+		return Clean("Pemindaian atau probing berulang ("+name+")", maxAttr)
+	case strings.Contains(lower, "bf") || strings.Contains(lower, "bruteforce"):
+		return Clean("Percobaan brute-force berulang ("+name+")", maxAttr)
+	case s != "":
+		return Clean("Dipicu skenario CrowdSec: "+s, maxAttr)
+	default:
+		return "Dipicu deteksi lokal CrowdSec"
+	}
+}
+
+func enrichCrowdSecAttrs(attrs map[string]any, al *crowdsecAlert) (detail, titleDetail string) {
+	if al.EventsCount > 0 {
+		attrs["events_count"] = al.EventsCount
+	}
+	if cn := Clean(strings.TrimSpace(al.Source.CN), 8); cn != "" {
+		attrs["country"] = cn
+	}
+
+	meta := map[string]string{}
+	for _, m := range al.Meta {
+		meta[strings.ToLower(strings.TrimSpace(m.Key))] = m.Value
+	}
+	methods := parseCrowdSecMetaList(meta["method"], false, 3)
+	statuses := parseCrowdSecMetaList(meta["status"], false, 4)
+	uris := parseCrowdSecMetaList(meta["target_uri"], true, 5)
+	if len(methods) > 0 {
+		attrs["http_method"] = Clean(strings.Join(methods, ", "), maxAttr)
+	}
+	if len(statuses) > 0 {
+		attrs["http_status"] = Clean(strings.Join(statuses, ", "), maxAttr)
+	}
+	if len(uris) > 0 {
+		attrs["target_uri"] = Clean(strings.Join(uris, ", "), maxAttr)
+	}
+	if logSrc := firstCrowdSecEventMeta(al.Events, "datasource_path", "service"); logSrc != "" {
+		attrs["log_source"] = Clean(logSrc, maxAttr)
+	}
+
+	var parts []string
+	if al.EventsCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d event", al.EventsCount))
+	}
+	reqParts := []string{}
+	if len(methods) > 0 {
+		reqParts = append(reqParts, strings.Join(methods, "/"))
+	}
+	if len(uris) > 0 {
+		reqParts = append(reqParts, strings.Join(uris, ", "))
+	}
+	if len(reqParts) > 0 {
+		s := strings.Join(reqParts, " ")
+		if len(statuses) > 0 {
+			s += " -> " + strings.Join(statuses, "/")
+		}
+		parts = append(parts, s)
+	} else if len(statuses) > 0 {
+		parts = append(parts, "status "+strings.Join(statuses, "/"))
+	} else if logSrc, ok := attrs["log_source"].(string); ok && logSrc != "" {
+		parts = append(parts, "sumber "+logSrc)
+	}
+	detail = strings.Join(parts, "; ")
+
+	if len(uris) > 0 {
+		shortURI := uris[0]
+		if len(uris) > 1 {
+			shortURI += fmt.Sprintf(" (+%d path)", len(uris)-1)
+		}
+		if al.EventsCount > 0 {
+			titleDetail = fmt.Sprintf("%dx: %s", al.EventsCount, shortURI)
+		} else {
+			titleDetail = shortURI
+		}
+	} else if al.EventsCount > 0 {
+		titleDetail = fmt.Sprintf("%d event", al.EventsCount)
+	}
+	return detail, titleDetail
+}
+
+func parseCrowdSecMetaList(raw string, redact bool, maxItems int) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var vals []string
+	if strings.HasPrefix(raw, "[") {
+		var arr []string
+		if json.Unmarshal([]byte(raw), &arr) == nil {
+			vals = arr
+		}
+	}
+	if len(vals) == 0 {
+		for _, p := range strings.Split(raw, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				vals = append(vals, p)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range vals {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		if redact {
+			v = RedactPath(v)
+		} else {
+			v = Clean(v, 64)
+		}
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+		if maxItems > 0 && len(out) >= maxItems {
+			break
+		}
+	}
+	return out
+}
+
+func firstCrowdSecEventMeta(events []crowdsecAlertEvent, keys ...string) string {
+	for _, k := range keys {
+		for _, ev := range events {
+			for _, m := range ev.Meta {
+				if strings.EqualFold(strings.TrimSpace(m.Key), k) && strings.TrimSpace(m.Value) != "" {
+					return strings.TrimSpace(m.Value)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func matchCrowdSecAlert(d crowdsecDecision, alerts []crowdsecAlert) *crowdsecAlert {
+	for i := range alerts {
+		for _, dec := range alerts[i].Decisions {
+			if dec.ID != 0 && dec.ID == d.ID {
+				return &alerts[i]
+			}
+		}
+	}
+	for i := range alerts {
+		if d.Scenario != "" && strings.EqualFold(strings.TrimSpace(alerts[i].Scenario), strings.TrimSpace(d.Scenario)) {
+			return &alerts[i]
+		}
+	}
+	return nil
+}
+
+func (c *CrowdSec) fetchAlertsForDecisions(ctx context.Context, kept []keptCrowdSecDecision) map[string][]crowdsecAlert {
+	if c.AlertsCredsPath == "" || !isLoopbackURL(c.LAPI) || len(kept) == 0 {
+		return nil
+	}
+	login, pass, ok := readCrowdSecWatcherCreds(c.AlertsCredsPath)
+	if !ok {
+		return nil
+	}
+	out := map[string][]crowdsecAlert{}
+	seenIP := map[string]bool{}
+	lookups := 0
+	for _, k := range kept {
+		if strings.EqualFold(k.origin, "cscli") || strings.EqualFold(k.origin, "console") {
+			continue
+		}
+		ip := strings.TrimSpace(k.d.Value)
+		if ip == "" || seenIP[ip] {
+			continue
+		}
+		seenIP[ip] = true
+		alerts, err := c.fetchAlertsByIP(ctx, ip, login, pass)
+		if err != nil {
+			// Best-effort: kegagalan enrichment tidak boleh membatalkan deteksi keputusan.
+			return out
+		}
+		if len(alerts) > 0 {
+			out[ip] = alerts
+		}
+		lookups++
+		if lookups >= crowdsecMaxAlertLookups {
+			break
+		}
+	}
+	return out
+}
+
+func (c *CrowdSec) fetchAlertsByIP(ctx context.Context, ip, login, pass string) ([]crowdsecAlert, error) {
+	if c.watcherToken == "" {
+		tok, err := c.watcherLogin(ctx, login, pass)
+		if err != nil {
+			return nil, err
+		}
+		c.watcherToken = tok
+	}
+	path := "/v1/alerts?" + url.Values{"ip": {ip}, "limit": {"5"}}.Encode()
+	var alerts []crowdsecAlert
+	status, err := c.getWithBearer(ctx, path, c.watcherToken, crowdsecAlertsLimit, &alerts)
+	if status == http.StatusUnauthorized {
+		tok, lerr := c.watcherLogin(ctx, login, pass)
+		if lerr != nil {
+			c.watcherToken = ""
+			return nil, lerr
+		}
+		c.watcherToken = tok
+		alerts = nil
+		_, err = c.getWithBearer(ctx, path, c.watcherToken, crowdsecAlertsLimit, &alerts)
+	}
+	return alerts, err
+}
+
+func (c *CrowdSec) watcherLogin(ctx context.Context, login, pass string) (string, error) {
+	client := c.httpClient()
+	body, err := json.Marshal(map[string]string{"machine_id": login, "password": pass})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(c.LAPI, "/")+"/v1/watchers/login", bytes.NewReader(body))
+	if err != nil {
+		return "", c.scrub(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "sentinel-guard")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", errors.New("crowdsec: watcher login transport error")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("crowdsec: watcher login status %d", resp.StatusCode)
+	}
+	var res struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&res); err != nil || strings.TrimSpace(res.Token) == "" {
+		return "", errors.New("crowdsec: invalid watcher login response")
+	}
+	return res.Token, nil
+}
+
+func (c *CrowdSec) getWithBearer(ctx context.Context, path, token string, limit int64, out any) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.LAPI, "/")+path, nil)
+	if err != nil {
+		return 0, c.scrub(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "sentinel-guard")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return 0, errors.New("crowdsec: alerts request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return resp.StatusCode, fmt.Errorf("crowdsec: alerts status %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(out); err != nil {
+		return resp.StatusCode, fmt.Errorf("crowdsec: decode alerts: %w", c.scrub(err))
+	}
+	return resp.StatusCode, nil
+}
+
+func (c *CrowdSec) httpClient() *http.Client {
+	if c.Client != nil {
+		return c.Client
+	}
+	return &http.Client{Timeout: 10 * time.Second}
+}
+
+func readCrowdSecWatcherCreds(path string) (login, password string, ok bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, hasColon := strings.Cut(line, ":")
+		if !hasColon {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		v = strings.Trim(v, `"'`)
+		switch strings.TrimSpace(k) {
+		case "login", "machine_id":
+			login = v
+		case "password":
+			password = v
+		}
+	}
+	return login, password, login != "" && password != ""
+}
+
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // crowdsecDuration meringkas durasi Go (mis. "3h59m12.5s") menjadi bentuk

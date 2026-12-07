@@ -222,16 +222,21 @@ sudo sentinel uninstall -purge   # hapus semuanya, termasuk konfigurasi dan data
 
 ## Lokasi file
 
+### Di server yang dipantau
+
 | Apa | Di mana |
 |---|---|
 | Pengaturan | `/etc/sentinel-guard/sentinel.conf` |
 | Daftar aturan | `/etc/sentinel-guard/rules.conf` |
 | Key SSH tim yang sah | `/etc/sentinel-guard/known_keys.txt` |
-| Panduan di server | `/etc/sentinel-guard/PANDUAN.md` |
-| Panduan AI agent di server | `/etc/sentinel-guard/AGENT.md` |
-| Template skill agent (lintas AI & Viper Pro) | `skills/sentinel-guard/SKILL.md` (di repo) |
+| Panduan operasional manusia | `/etc/sentinel-guard/PANDUAN.md` |
+| Panduan operasional AI agent (`sentinel recent`, investigasi) | `/etc/sentinel-guard/AGENT.md` |
 | Program | `/opt/sentinel-guard/sentinel` (perintah `sentinel`) |
-| Antrean dan state | `/var/lib/sentinel-guard` |
+| Antrean, histori 14 hari, dan state | `/var/lib/sentinel-guard` |
 | Service | `sentinel-guard` |
+
+### Di repositori & mesin AI agent (bukan file daemon di server)
+
+- [`skills/sentinel-guard/SKILL.md`](skills/sentinel-guard/SKILL.md) — template skill siap pakai untuk **disalin ke mesin/katalog AI agent** (Claude Code, Codex, Hermes, atau Viper Pro) agar AI agent tahu alur menghubungkan SSH ke server lalu menjalankan `sentinel doctor` dan `sentinel recent -since 24h -json`. Tidak ikut di-install ke `/etc/sentinel-guard/` karena fungsinya di sisi AI client (di server sudah tersedia `/etc/sentinel-guard/AGENT.md`).
 
 Daftar lengkap aturan deteksi: `docs/DETECTIONS.md`.
