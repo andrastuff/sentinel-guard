@@ -21,8 +21,8 @@ Revisi 2026-12-07. Aturan diturunkan dari insiden nyata pada server aplikasi web
 ## Web dan aplikasi
 | rule_id | Sumber | Severity | Memicu bila | Pelajaran dari insiden |
 |---|---|---|---|---|
-| `web.ioc_hit` | weblog | critical | Path `IOC_WEB_PATHS` atau nama webshell umum dijawab < 400. Tidak pernah diturunkan | Webshell aktif |
-| `web.ioc_blocked` | weblog | info | Path penanda ditolak (4xx/444), dihitung | Botnet ±1 request/7 detik dari ratusan IP |
+| `web.ioc_hit` | weblog | critical | Path `IOC_WEB_PATHS` atau nama webshell umum dijawab 2xx. Tidak pernah diturunkan | Webshell aktif |
+| `web.ioc_blocked` | weblog | info | Path penanda ditolak atau dialihkan (3xx/4xx/444), dihitung | Botnet ±1 request/7 detik dari ratusan IP |
 | `web.php_exec` | weblog | critical | Profil php: file `.php` selain entrypoint dijawab 2xx | Webshell berbagai nama di folder publik |
 | `web.catch_all` | weblog | warn | ≥10 path `.php` berbeda dijawab 200 dengan ukuran sama pada satu vhost: SPA/fallback, digabung jadi satu pesan | Beberapa webshell kecil berisi sama tetap dilaporkan satu per satu (`web.php_exec`) |
 | `web.sensitive_ok` | weblog | critical | Listing bucket, `/minio/admin/`, `/.env`, `/.git/`, `_ignition` dijawab 2xx | Bucket object storage di-list dan diunduh |
@@ -32,7 +32,7 @@ Revisi 2026-12-07. Aturan diturunkan dari insiden nyata pada server aplikasi web
 | `applog.rce_signature` | applog | critical | Error `system()`/`exec()`, gadget deserialisasi, dll. | RCE lewat cookie |
 | `applog.decrypt_burst` | applog | warn | Lonjakan DecryptException/MAC invalid | Percobaan cookie palsu |
 
-Request dari `WEBLOG_TRUSTED_IPS` (bawaan: loopback + IP host) untuk `sensitive_ok`, `admin_action`, `scan`, dan `id_enum` diturunkan ke info: panggilan internal SDK. `web.ioc_hit` tetap critical.
+Request dari `WEBLOG_TRUSTED_IPS` (bawaan: loopback + IP host, termasuk IP publik dari metadata cloud bila server di belakang NAT) untuk `sensitive_ok`, `admin_action`, `scan`, dan `id_enum` diturunkan ke info: panggilan internal SDK. `web.ioc_hit` tetap critical.
 
 ## auditd
 | rule_id | Severity | Memicu bila |

@@ -44,6 +44,7 @@ func TestWebLogIncidentPatterns(t *testing.T) {
 	var b strings.Builder
 	b.WriteString(line("198.51.100.99", "POST", "/0977e30b.php", 404))      // webshell sudah ditutup
 	b.WriteString(line("198.51.100.98", "POST", "/0977e30b.php", 404))      // -> agregat info
+	b.WriteString(line("198.51.100.97", "GET", "/0977e30b.php", 301))       // redirect http->https: bukan hit
 	b.WriteString(line("203.0.113.130", "POST", "/artx6c5mxtba.php", 200))  // webshell aktif
 	b.WriteString(line("192.0.2.11", "GET", "/shell.php?cmd=id", 200))      // nama webshell umum
 	b.WriteString(lineSize("192.0.2.11", "POST", "/mk_test.php", 200, 116)) // PHP lain dieksekusi

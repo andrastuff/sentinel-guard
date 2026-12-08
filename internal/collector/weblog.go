@@ -178,7 +178,9 @@ func (c *WebLog) evaluate(r Request, blocked map[string]int) (Observation, bool)
 	}
 	reqText := Clean(r.Method, 10) + " " + Clean(path, 120) + " (" + strconv.Itoa(r.Status) + ") dari " + Clean(r.IP, 64) + " [" + Clean(r.VHost, 60) + "]"
 	if matchAny(c.IOC, r.Path) >= 0 {
-		if r.Status >= 400 || r.Status == 0 {
+		// Hanya 2xx berarti file dijawab. 3xx (mis. redirect http -> https di
+		// server default) dan 4xx/444 berarti tidak dijalankan: dihitung sebagai percobaan.
+		if r.Status < 200 || r.Status >= 300 {
 			blocked[r.IP]++
 			return Observation{}, false
 		}
