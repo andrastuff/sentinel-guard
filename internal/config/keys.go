@@ -72,6 +72,7 @@ var Keys = []Key{
 
 	{Group: "CrowdSec", Name: "CROWDSEC_LAPI_URL", Default: "http://127.0.0.1:8080", Help: "Alamat API lokal CrowdSec. Bawaan sudah benar untuk instalasi standar."},
 	{Group: "CrowdSec", Name: "CROWDSEC_API_KEY", Secret: true, Help: "Diisi otomatis oleh sentinel install bila CrowdSec sudah terpasang. Isi manual: jalankan  cscli bouncers add sentinel-guard -o raw  lalu  sentinel set CROWDSEC_API_KEY  dan tempel hasilnya. Key ini hanya bisa membaca keputusan CrowdSec, tidak bisa memblokir. Kosong = laporan CrowdSec mati."},
+	{Group: "CrowdSec", Name: "CROWDSEC_ALERT_DETAILS", Default: "off", Help: "on = sertakan detail serangan (path, metode, jumlah event) di alert CrowdSec. Untuk itu Sentinel memakai kredensial mesin CrowdSec (/etc/crowdsec/local_api_credentials.yaml), yang bisa menulis ke CrowdSec, bukan hanya membaca. Sentinel hanya membaca alert."},
 	{Group: "CrowdSec", Name: "CROWDSEC_IGNORE_ORIGINS", Default: "CAPI,lists", Help: "Asal keputusan yang tidak dilaporkan (blocklist komunitas)."},
 
 	{Group: "Vault", Name: "VAULT_ADDR", Help: "Isi untuk memantau status seal HashiCorp Vault, mis. http://127.0.0.1:8200"},

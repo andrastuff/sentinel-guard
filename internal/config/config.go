@@ -193,6 +193,9 @@ type CrowdSec struct {
 	LAPI          string
 	APIKey        string
 	IgnoreOrigins []string
+	// AlertDetails: ambil detail alert (path, jumlah event) dengan kredensial
+	// mesin CrowdSec. Kredensial itu bisa menulis ke LAPI, jadi harus dinyalakan sendiri.
+	AlertDetails bool
 }
 
 type Vault struct {
@@ -404,6 +407,13 @@ func (cfg *Config) fromEnv(h Host, baseDir string) error {
 	c.CrowdSec.APIKey = e.get("CROWDSEC_API_KEY")
 	if v, ok := e["CROWDSEC_IGNORE_ORIGINS"]; ok {
 		c.CrowdSec.IgnoreOrigins = splitList(v)
+	}
+	switch v := strings.ToLower(e.getOr("CROWDSEC_ALERT_DETAILS", "off")); v {
+	case "on", "yes", "true", "1":
+		c.CrowdSec.AlertDetails = true
+	case "off", "no", "false", "0", "":
+	default:
+		return fmt.Errorf("CROWDSEC_ALERT_DETAILS must be on or off, got %q", v)
 	}
 	c.Vault.Addr = e.get("VAULT_ADDR")
 

@@ -12,10 +12,10 @@ import (
 
 // Lokasi pemasangan standar.
 const (
-	InstallDir = "/opt/sentinel-guard"
-	BinPath    = InstallDir + "/sentinel"
-	LinkPath   = "/usr/local/bin/sentinel"
-	UnitPath   = "/etc/systemd/system/sentinel-guard.service"
+	InstallDir     = "/opt/sentinel-guard"
+	BinPath        = InstallDir + "/sentinel"
+	LinkPath       = "/usr/local/bin/sentinel"
+	UnitPath       = "/etc/systemd/system/sentinel-guard.service"
 	StateDir       = "/var/lib/sentinel-guard"
 	Service        = "sentinel-guard"
 	GuideName      = "PANDUAN.md"

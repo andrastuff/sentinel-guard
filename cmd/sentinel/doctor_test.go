@@ -19,9 +19,9 @@ import (
 
 func TestDoctorWarnsOnStaleKnownKeyAndHonorsAuthorizedKeys2(t *testing.T) {
 	root := t.TempDir()
-	// Kasus nyata: key lama yusril masih tercatat untuk root di known_keys.txt setelah dihapus dari authorized_keys,
+	// Kasus nyata: key lama bob masih tercatat untuk root di known_keys.txt setelah dihapus dari authorized_keys,
 	// sedangkan key alice masih aktif di /home/alice/.ssh/authorized_keys2.
-	yusrilFP := "SHA256:YusrilOldRemovedFingerprint1234567890"
+	bobFP := "SHA256:BobOldRemovedFingerprint1234567890"
 	aliceKey := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMvM8Q0n9R3X6X2cJ3Z8uN1y9Y2L0x7T1oK1v8p2z3B9 alice@host"
 	aliceFP, _, ok := collector.FingerprintAuthorizedKey(aliceKey)
 	if !ok {
@@ -31,7 +31,7 @@ func TestDoctorWarnsOnStaleKnownKeyAndHonorsAuthorizedKeys2(t *testing.T) {
 	rootAuth := filepath.Join(root, "root", ".ssh", "authorized_keys")
 	aliceAuth2 := filepath.Join(root, "home", "alice", ".ssh", "authorized_keys2")
 	for p, content := range map[string]string{
-		rootAuth:   "# key yusril sudah dihapus\n",
+		rootAuth:   "# key bob sudah dihapus\n",
 		aliceAuth2: aliceKey + "\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
@@ -44,7 +44,7 @@ func TestDoctorWarnsOnStaleKnownKeyAndHonorsAuthorizedKeys2(t *testing.T) {
 
 	knownPath := filepath.Join(root, "known_keys.txt")
 	if err := os.WriteFile(knownPath, []byte(
-		yusrilFP+" yusril (akun root)\n"+
+		bobFP+" bob (akun root)\n"+
 			aliceFP+" alice (akun alice)\n",
 	), 0600); err != nil {
 		t.Fatal(err)
@@ -58,8 +58,8 @@ func TestDoctorWarnsOnStaleKnownKeyAndHonorsAuthorizedKeys2(t *testing.T) {
 	reportSSHKeyStatus(cfg, authPaths, authPaths, &out)
 	got := out.String()
 
-	if !strings.Contains(got, "PERINGATAN") || !strings.Contains(got, yusrilFP) || !strings.Contains(got, "yusril") {
-		t.Fatalf("expected stale key warning for yusril, got:\n%s", got)
+	if !strings.Contains(got, "PERINGATAN") || !strings.Contains(got, bobFP) || !strings.Contains(got, "bob") {
+		t.Fatalf("expected stale key warning for bob, got:\n%s", got)
 	}
 	if strings.Contains(got, aliceFP) {
 		t.Fatalf("active key in authorized_keys2 must not trigger stale warning, got:\n%s", got)
@@ -87,7 +87,7 @@ func TestRunRecentJSONAndText(t *testing.T) {
 	q.Close()
 
 	cfg := config.Defaults()
-	cfg.HostLabel = "gajian-prod"
+	cfg.HostLabel = "web-01"
 	cfg.StateDir = dir
 	cfg.Mode = "medium"
 	cfg.Location = time.UTC
@@ -103,7 +103,7 @@ func TestRunRecentJSONAndText(t *testing.T) {
 	if err := json.Unmarshal(jsonOut.Bytes(), &parsed); err != nil {
 		t.Fatalf("invalid json output: %v\n%s", err, jsonOut.String())
 	}
-	if parsed.Host != "gajian-prod" || parsed.SSHSource != "journald" || len(parsed.Items) != 1 || parsed.Items[0].RuleID != "ssh.login.unknown_key" {
+	if parsed.Host != "web-01" || parsed.SSHSource != "journald" || len(parsed.Items) != 1 || parsed.Items[0].RuleID != "ssh.login.unknown_key" {
 		t.Fatalf("unexpected recent json payload: %+v", parsed)
 	}
 
@@ -198,7 +198,7 @@ func TestSyncManagedPersistenceBaseline(t *testing.T) {
 	cfg.StateDir = stateDir
 	cfg.Spool.MaxBytes = 1024 * 1024
 	cfg.Spool.MaxAge = time.Hour
-	if err := syncManagedPersistenceBaseline(cfg, confPath, guidePath, agentGuidePath); err != nil {
+	if err := syncManagedPersistenceBaseline(cfg, []string{confPath, guidePath, agentGuidePath}, nil); err != nil {
 		t.Fatal(err)
 	}
 

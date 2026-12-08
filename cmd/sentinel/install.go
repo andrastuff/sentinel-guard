@@ -73,6 +73,11 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 		}()
 	}
 
+	// Hash file milik Sentinel sebelum install menulis apa pun: baseline hanya
+	// disesuaikan untuk perubahan yang dibuat install sendiri.
+	managed := managedFiles(*path)
+	before := collector.FileHashes(managed)
+
 	// 1. Program
 	if err := installBinary(); err != nil {
 		return fail(err)
@@ -124,7 +129,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 		if changed, err := refreshEnv(*path, cfg); err != nil {
 			fmt.Fprintln(stdout, "Konfigurasi : format tidak diperbarui:", err)
 		} else if changed {
-			fmt.Fprintln(stdout, "Konfigurasi : penjelasan diperbarui ke versi ini; semua nilai tetap")
+			fmt.Fprintln(stdout, "Konfigurasi : penjelasan diperbarui ke versi ini; semua nilai tetap (salinan lama: .bak)")
 		}
 	}
 	if msg, err := writeRules(*path, cfg); err != nil {
@@ -152,7 +157,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	if err := writeIfChanged(setup.UnitPath, packaging.SystemdUnit, 0644); err != nil {
 		return fail(err)
 	}
-	_ = syncManagedPersistenceBaseline(cfg, *path, guide, agentGuide)
+	_ = syncManagedPersistenceBaseline(cfg, managed, before)
 	if err := systemctl("daemon-reload"); err != nil {
 		return fail(err)
 	}
@@ -378,7 +383,7 @@ func refreshEnv(path string, cfg config.Config) (bool, error) {
 	if content == string(old) {
 		return false, nil
 	}
-	if err := setup.WriteFileAtomic(path, []byte(content), 0600, false); err != nil {
+	if err := setup.WriteFileAtomic(path, []byte(content), 0600, true); err != nil {
 		return false, err
 	}
 	if _, err := loadConfig(path); err != nil {
@@ -424,7 +429,7 @@ func writeRules(confPath string, cfg config.Config) (string, error) {
 	if exists && content == string(old) && moved == 0 {
 		return path + " (tidak berubah)", nil
 	}
-	if err := setup.WriteFileAtomic(path, []byte(content), 0600, false); err != nil {
+	if err := setup.WriteFileAtomic(path, []byte(content), 0600, exists); err != nil {
 		return "", err
 	}
 	if moved > 0 {
@@ -436,7 +441,7 @@ func writeRules(confPath string, cfg config.Config) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if err := setup.WriteFileAtomic(confPath, []byte(updated), 0600, false); err != nil {
+		if err := setup.WriteFileAtomic(confPath, []byte(updated), 0600, true); err != nil {
 			return "", err
 		}
 	}
@@ -458,7 +463,7 @@ func writeRules(confPath string, cfg config.Config) (string, error) {
 // syncManagedPersistenceBaseline memperbarui baseline SHA-256 pada spool.db hanya
 // untuk file milik Sentinel sendiri yang dikelola oleh `sentinel install`,
 // sehingga upgrade binary/panduan tidak memicu alert CRITICAL palsu.
-func syncManagedPersistenceBaseline(cfg config.Config, confPath, guidePath, agentGuidePath string) error {
+func syncManagedPersistenceBaseline(cfg config.Config, managed []string, before map[string]string) error {
 	dbPath := filepath.Join(cfg.StateDir, "spool.db")
 	if _, err := os.Stat(dbPath); err != nil {
 		return nil
@@ -475,21 +480,25 @@ func syncManagedPersistenceBaseline(cfg config.Config, confPath, guidePath, agen
 	if err != nil || raw == "" {
 		return err
 	}
+	updated, ok := collector.RefreshPersistenceBaseline(raw, managed, before)
+	if !ok {
+		return nil
+	}
+	return q.SetCursor(ctx, cursorSource, updated)
+}
+
+// managedFiles adalah file yang ditulis sentinel install sendiri.
+func managedFiles(confPath string) []string {
 	rulesPath := filepath.Join(filepath.Dir(confPath), config.RulesName)
-	managed := []string{
+	return []string{
 		setup.BinPath,
 		setup.UnitPath,
 		confPath,
 		confPath + ".bak",
 		rulesPath,
 		rulesPath + ".bak",
-		guidePath,
-		agentGuidePath,
+		setup.GuidePath(confPath),
+		setup.AgentGuidePath(confPath),
 		config.LegacyPath,
 	}
-	updated, ok := collector.RefreshPersistenceBaseline(raw, managed)
-	if !ok {
-		return nil
-	}
-	return q.SetCursor(ctx, cursorSource, updated)
 }

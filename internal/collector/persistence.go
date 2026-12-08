@@ -160,10 +160,32 @@ func (c *Persistence) Collect(_ context.Context, raw string, _ time.Time) ([]Obs
 	return obs, string(out), nil
 }
 
+// FileHashes mencatat hash SHA-256 isi file saat ini ("" bila file tidak ada
+// atau tidak terbaca). Dipakai sentinel install sebelum menulis apa pun.
+func FileHashes(paths []string) map[string]string {
+	out := make(map[string]string, len(paths))
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if fp, _, err := fingerprintFile(p, false); err == nil {
+			out[p] = fp.Hash
+		} else {
+			out[p] = ""
+		}
+	}
+	return out
+}
+
 // RefreshPersistenceBaseline memperbarui baseline hash persistence hanya untuk
 // path yang diberikan (mis. saat `sentinel install` meng-upgrade binary/panduan).
 // File lain tidak disentuh agar perubahan di luar upgrade tetap terdeteksi.
-func RefreshPersistenceBaseline(raw string, paths []string) (string, bool) {
+//
+// before (opsional) berisi hash tiap path sebelum install menulis apa pun. Path
+// yang isinya sebelum install sudah berbeda dari baseline dilewati: perubahan itu
+// bukan buatan install (mis. konfigurasi diubah diam-diam sebelum upgrade), jadi
+// daemon harus tetap melaporkannya.
+func RefreshPersistenceBaseline(raw string, paths []string, before map[string]string) (string, bool) {
 	if strings.TrimSpace(raw) == "" {
 		return "", false
 	}
@@ -174,6 +196,11 @@ func RefreshPersistenceBaseline(raw string, paths []string) (string, bool) {
 	for _, p := range paths {
 		if p == "" {
 			continue
+		}
+		if before != nil {
+			if prev, ok := before[p]; ok && prev != st.Files[p].Hash {
+				continue
+			}
 		}
 		if fp, _, err := fingerprintFile(p, false); err == nil {
 			st.Files[p] = fp

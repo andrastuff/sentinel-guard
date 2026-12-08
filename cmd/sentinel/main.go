@@ -43,7 +43,7 @@ Operasional:
   sentinel run         [-config path]                 jalankan agen (dipakai systemd)
   sentinel recent      [-config path] [-since 24h|2026-12-07] [-until ...] [-severity warn] [-rule ssh.] [-json]
                        ringkasan temuan terakhir dari spool.db (read-only)
-  sentinel silence     [-config path] 30m [alasan]    mode senyap (mis. saat deploy): hanya critical dikirim
+  sentinel silence     [-config path] 30m [alasan]    mode senyap (mis. saat deploy): hanya critical dan realtime dikirim
   sentinel silence     [-config path] off|status
   sentinel scan-once   [-config path] [-from-start] [-only a,b] [-summary]
                        satu putaran sumber, cetak temuan (tanpa kirim/simpan)

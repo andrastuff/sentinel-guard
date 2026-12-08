@@ -380,7 +380,7 @@ func TestDetectCloudPublicIPs(t *testing.T) {
 
 	// 2. Simulasi Alibaba (plain GET), AWS (IMDSv2 token), respon invalid (HTML/private IP), dan timeout.
 	aliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("8.215.8.155\n"))
+		_, _ = w.Write([]byte("203.0.113.55\n"))
 	}))
 	defer aliSrv.Close()
 
@@ -403,7 +403,7 @@ func TestDetectCloudPublicIPs(t *testing.T) {
 
 	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/private" {
-			_, _ = w.Write([]byte("172.25.34.242"))
+			_, _ = w.Write([]byte("10.0.0.12"))
 			return
 		}
 		_, _ = w.Write([]byte("<html>404</html>"))
@@ -424,16 +424,36 @@ func TestDetectCloudPublicIPs(t *testing.T) {
 		{url: slowSrv.URL + "/slow"},
 	}, 150*time.Millisecond)
 
-	want := []string{"198.51.100.42", "8.215.8.155"}
+	want := []string{"198.51.100.42", "203.0.113.55"}
 	if !reflect.DeepEqual(detected, want) {
 		t.Fatalf("got detected %v, want %v", detected, want)
 	}
 
-	merged := appendCloudPublicIPsIfNAT([]string{"127.0.0.1", "172.25.34.242"}, func() []string {
+	merged := appendCloudPublicIPsIfNAT([]string{"127.0.0.1", "10.0.0.12"}, func() []string {
 		return detected
 	})
-	wantMerged := []string{"127.0.0.1", "172.25.34.242", "198.51.100.42", "8.215.8.155"}
+	wantMerged := []string{"127.0.0.1", "10.0.0.12", "198.51.100.42", "203.0.113.55"}
 	if !reflect.DeepEqual(merged, wantMerged) {
 		t.Fatalf("got merged %v, want %v", merged, wantMerged)
+	}
+}
+
+func TestCrowdSecAlertDetailsIsOptIn(t *testing.T) {
+	def, err := load(t, fakeHost(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Collectors.CrowdSec.AlertDetails {
+		t.Fatal("alert details must be off by default (needs write-capable machine credentials)")
+	}
+	on, err := load(t, fakeHost(t), "CROWDSEC_ALERT_DETAILS=on\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !on.Collectors.CrowdSec.AlertDetails {
+		t.Fatal("CROWDSEC_ALERT_DETAILS=on not applied")
+	}
+	if _, err := load(t, fakeHost(t), "CROWDSEC_ALERT_DETAILS=maybe\n"); err == nil {
+		t.Fatal("invalid value accepted")
 	}
 }

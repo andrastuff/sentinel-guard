@@ -95,14 +95,14 @@ func TestKnownKeysAutoTrustAndRemove(t *testing.T) {
 
 func TestStaleKnownKeysWarningPaths(t *testing.T) {
 	root := t.TempDir()
-	// Key yusril hanya ada di known_keys.txt, sudah dihapus dari /root/.ssh/authorized_keys.
+	// Key bob hanya ada di known_keys.txt, sudah dihapus dari /root/.ssh/authorized_keys.
 	// Key alice ada di authorized_keys2 milik user home, jadi bukan key usang.
 	// Key backup.bak diabaikan karena bukan AuthorizedKeysFile sshd standar.
 	aliceKey := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMvM8Q0n9R3X6X2cJ3Z8uN1y9Y2L0x7T1oK1v8p2z3B9 alice@host"
 	backupKey := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICl3Y3nt8P3+mgu3m1+FzjMy+SQ/PGQ/lsqm5Y4IovDE artxroot"
 	for rel, body := range map[string]string{
-		"/root/.ssh/authorized_keys":      "# kosong setelah yusril dihapus\n",
-		"/root/.ssh/authorized_keys.bak":  backupKey + "\n",
+		"/root/.ssh/authorized_keys":        "# kosong setelah bob dihapus\n",
+		"/root/.ssh/authorized_keys.bak":    backupKey + "\n",
 		"/home/alice/.ssh/authorized_keys2": aliceKey + "\n",
 	} {
 		p := filepath.Join(root, filepath.FromSlash(rel))
@@ -119,10 +119,10 @@ func TestStaleKnownKeysWarningPaths(t *testing.T) {
 	if !ok {
 		t.Fatal("failed to fingerprint fixture")
 	}
-	yusrilFP := "SHA256:YusrilOldRemovedFingerprint1234567890"
+	bobFP := "SHA256:BobOldRemovedFingerprint1234567890"
 	backupFP, _, _ := collector.FingerprintAuthorizedKey(backupKey)
 	if err := os.WriteFile(knownPath, []byte(
-		yusrilFP+" yusril (akun root)\n"+
+		bobFP+" bob (akun root)\n"+
 			aliceFP+" alice (akun alice)\n"+
 			backupFP+" backup_only (akun root)\n",
 	), 0600); err != nil {
@@ -136,19 +136,19 @@ func TestStaleKnownKeysWarningPaths(t *testing.T) {
 	paths := SSHAuthorizedKeyPaths(root)
 	stale := StaleKnownKeys(paths, known)
 	if len(stale) != 2 {
-		t.Fatalf("expected 2 stale keys (yusril and backup-only), got %+v (paths=%v)", stale, paths)
+		t.Fatalf("expected 2 stale keys (bob and backup-only), got %+v (paths=%v)", stale, paths)
 	}
-	foundYusril := false
+	foundBob := false
 	for _, s := range stale {
 		if s.Fingerprint == aliceFP {
 			t.Fatalf("authorized_keys2 key must not be marked stale")
 		}
-		if s.Fingerprint == yusrilFP && strings.Contains(s.Label, "yusril") {
-			foundYusril = true
+		if s.Fingerprint == bobFP && strings.Contains(s.Label, "bob") {
+			foundBob = true
 		}
 	}
-	if !foundYusril {
-		t.Fatalf("expected yusril stale key in %+v", stale)
+	if !foundBob {
+		t.Fatalf("expected bob stale key in %+v", stale)
 	}
 	hostFiles := authorizedKeyFilesIn(root)
 	for _, f := range hostFiles {

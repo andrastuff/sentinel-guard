@@ -1,6 +1,6 @@
 # Panduan Agen AI — Sentinel Guard
 
-Dokumen ini ditujukan untuk **AI agent** (Viper Pro, Hermes, Claude, Codex, atau agent lain) yang masuk ke server ini untuk memeriksa insiden keamanan.
+Dokumen ini ditujukan untuk **AI agent** (Claude Code, Codex, atau agent lain) yang masuk ke server ini untuk memeriksa insiden keamanan.
 
 ## 1. Perintah Cepat (Read-Only)
 

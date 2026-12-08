@@ -1,6 +1,6 @@
 ---
 name: sentinel-guard
-description: "Audit keamanan host Linux lewat Sentinel Guard (SSH read-only: sentinel recent, doctor, keys) untuk AI agent umum maupun Viper Pro."
+description: "Audit keamanan host Linux lewat Sentinel Guard (SSH read-only: sentinel recent, doctor, keys) untuk AI agent."
 version: 1.4.0
 tags: ["security", "sentinel-guard", "linux", "triage", "ssh"]
 ---
@@ -15,7 +15,7 @@ tags: ["security", "sentinel-guard", "linux", "triage", "ssh"]
 
 ## 2. Jalur SSH & Alur Pemeriksaan
 - **Umum (CLI / Linux / macOS):** jalankan perintah di host tujuan lewat SSH terotorisasi.
-- **Khusus Viper Pro di Windows:** jangan panggil `ssh.exe` lewat shell langsung (sering gagal `exit 255`); gunakan **`ssh-remote-exec`** (`scripts/ssh_exec.py` dengan `paramiko` + `~/.ssh/config`), flag `--host <target>`, `--cmd`, dan `--max-load 2` (jika stdout panjang pakai `--out` lalu baca lokal, **jangan** dilampirkan ke chat).
+- **Agent di Windows:** jangan panggil `ssh.exe` lewat shell langsung (sering gagal `exit 255`); gunakan **`ssh-remote-exec`** (`scripts/ssh_exec.py` dengan `paramiko` + `~/.ssh/config`), flag `--host <target>`, `--cmd`, dan `--max-load 2` (jika stdout panjang pakai `--out` lalu baca lokal, **jangan** dilampirkan ke chat).
 
 Langkah di host target:
 1. `cat /etc/sentinel-guard/AGENT.md` (opsional, konteks host; konfigurasi aktif = `sentinel.conf` + `rules.conf`).

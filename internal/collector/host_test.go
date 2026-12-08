@@ -80,7 +80,7 @@ func TestRefreshPersistenceBaseline(t *testing.T) {
 	added := filepath.Join(dir, "AGENT.md")
 	writeFile(t, managed, "v2\n")
 	writeFile(t, added, "agent guide\n")
-	updated, ok := RefreshPersistenceBaseline(state, []string{managed, added, filepath.Join(dir, "stale.bak")})
+	updated, ok := RefreshPersistenceBaseline(state, []string{managed, added, filepath.Join(dir, "stale.bak")}, nil)
 	if !ok {
 		t.Fatal("expected RefreshPersistenceBaseline to succeed")
 	}
@@ -99,6 +99,40 @@ func TestRefreshPersistenceBaseline(t *testing.T) {
 	}
 	if len(obs) != 1 || obs[0].RuleID != "persistence.modified" || obs[0].Attributes["path"] != other {
 		t.Fatalf("expected modification of non-managed file to alert, got %+v", obs)
+	}
+}
+
+func TestRefreshPersistenceBaselineKeepsPreInstallTampering(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "sentinel.conf")
+	guide := filepath.Join(dir, "PANDUAN.md")
+	known := filepath.Join(dir, "known_keys.txt")
+	writeFile(t, conf, "SMTP_TO=tim@example.com\n")
+	writeFile(t, guide, "v1\n")
+	writeFile(t, known, "")
+	c := &Persistence{Watch: []WatchRule{{Glob: filepath.Join(dir, "*"), Severity: event.Critical}},
+		KnownKeysFile: known, Interval: time.Minute}
+	_, state, err := c.Collect(context.Background(), "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seseorang mengubah konfigurasi saat daemon berhenti, sebelum upgrade.
+	writeFile(t, conf, "SMTP_TO=penyerang@example.net\n")
+	paths := []string{conf, guide}
+	before := FileHashes(paths)
+	// Install lalu menulis ulang keduanya.
+	writeFile(t, conf, "# penjelasan baru\nSMTP_TO=penyerang@example.net\n")
+	writeFile(t, guide, "v2\n")
+	updated, ok := RefreshPersistenceBaseline(state, paths, before)
+	if !ok {
+		t.Fatal("refresh failed")
+	}
+	obs, _, err := c.Collect(context.Background(), updated, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(obs) != 1 || obs[0].Attributes["path"] != conf {
+		t.Fatalf("pre-install change to config must still alert (and guide must not), got %+v", obs)
 	}
 }
 

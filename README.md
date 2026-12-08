@@ -202,17 +202,21 @@ sudo cscli bouncers add sentinel-guard -o raw    # menampilkan key baru
 sentinel set CROWDSEC_API_KEY                    # tempel key tadi
 ```
 
+Opsional: `sentinel set CROWDSEC_ALERT_DETAILS=on` menambahkan detail serangan ke alert (path yang diserang, metode, jumlah event). Untuk ini Sentinel membaca alert memakai kredensial mesin CrowdSec (`/etc/crowdsec/local_api_credentials.yaml`). Kredensial itu sebenarnya bisa menulis ke CrowdSec, walau Sentinel hanya membaca; karena itu bawaannya mati.
+
 ### Webhook (opsional)
 Untuk meneruskan semua kejadian ke sistem lain (SIEM, SOAR): `sentinel set WEBHOOK_URL=https://...` dan `sentinel set WEBHOOK_TOKEN`. Format data: `schemas/event.v1.json`.
 
 ## Upgrade dan copot
 
-Upgrade: ambil versi terbaru, lalu pasang ulang. Konfigurasi tidak disentuh.
+Upgrade: ambil versi terbaru, lalu pasang ulang. Nilai konfigurasi dan pilihan di `rules.conf` tidak diubah; penjelasannya diperbarui (salinan lama disimpan sebagai `.bak`).
 ```sh
 git pull
 scripts/deploy.sh root@<alamat-server>
 ```
 (Cara B: di server jalankan `git pull`, `go build -o sentinel ./cmd/sentinel`, lalu `sudo ./sentinel install`.)
+
+Kembali ke versi lama tidak didukung langsung: setiap upgrade bisa memperbarui format database di `/var/lib/sentinel-guard/spool.db`, dan versi lama menolak membukanya. Bila terpaksa kembali, hentikan service, pindahkan `spool.db` ke tempat lain, lalu pasang versi lama. Antrean pesan yang belum terkirim, riwayat `sentinel recent`, dan baseline file akan dibuat ulang dari awal.
 
 Copot:
 ```sh
@@ -237,6 +241,6 @@ sudo sentinel uninstall -purge   # hapus semuanya, termasuk konfigurasi dan data
 
 ### Di repositori & mesin AI agent (bukan file daemon di server)
 
-- [`skills/sentinel-guard/SKILL.md`](skills/sentinel-guard/SKILL.md) — template skill siap pakai untuk **disalin ke mesin/katalog AI agent** (Claude Code, Codex, Hermes, atau Viper Pro) agar AI agent tahu alur menghubungkan SSH ke server lalu menjalankan `sentinel doctor` dan `sentinel recent -since 24h -json`. Tidak ikut di-install ke `/etc/sentinel-guard/` karena fungsinya di sisi AI client (di server sudah tersedia `/etc/sentinel-guard/AGENT.md`).
+- [`skills/sentinel-guard/SKILL.md`](skills/sentinel-guard/SKILL.md) — template skill siap pakai untuk **disalin ke mesin/katalog AI agent** (mis. Claude Code atau Codex) agar AI agent tahu alur menghubungkan SSH ke server lalu menjalankan `sentinel doctor` dan `sentinel recent -since 24h -json`. Tidak ikut di-install ke `/etc/sentinel-guard/` karena fungsinya di sisi AI client (di server sudah tersedia `/etc/sentinel-guard/AGENT.md`).
 
 Daftar lengkap aturan deteksi: `docs/DETECTIONS.md`.
