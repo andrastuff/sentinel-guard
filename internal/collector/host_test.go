@@ -216,3 +216,60 @@ func TestListenNewPort(t *testing.T) {
 		t.Fatalf("ipv6 decode got %q", a)
 	}
 }
+
+func TestListenPortReopenedBySameProgramIsQuiet(t *testing.T) {
+	proc := t.TempDir()
+	header := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	row := func(addr, inode string) string {
+		return "   0: " + addr + " 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 " + inode + " 1 0 0 0\n"
+	}
+	owner := func(pid, comm, inode string) {
+		writeFile(t, filepath.Join(proc, pid, "comm"), comm+"\n")
+		fd := filepath.Join(proc, pid, "fd")
+		if err := os.MkdirAll(fd, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(filepath.Join(fd, "3"))
+		if err := os.Symlink("socket:["+inode+"]", filepath.Join(fd, "3")); err != nil {
+			t.Skip("symlink tidak tersedia:", err)
+		}
+	}
+	writeFile(t, filepath.Join(proc, "net", "tcp6"), header)
+	const port = "00000000:0DAE" // 0.0.0.0:3502
+	c := &Listen{ProcRoot: proc, Interval: time.Minute}
+	now := time.Now()
+	collect := func(state string) ([]Observation, string) {
+		t.Helper()
+		now = now.Add(time.Minute)
+		obs, next, err := c.Collect(context.Background(), state, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return obs, next
+	}
+
+	writeFile(t, filepath.Join(proc, "net", "tcp"), header)
+	_, state := collect("") // baseline tanpa port
+	owner("100", "docker-proxy", "21")
+	writeFile(t, filepath.Join(proc, "net", "tcp"), header+row(port, "21"))
+	obs, state := collect(state)
+	if len(obs) != 1 {
+		t.Fatalf("first open must alert, got %+v", obs)
+	}
+	// container dibuat ulang: port hilang lalu muncul lagi oleh docker-proxy baru
+	writeFile(t, filepath.Join(proc, "net", "tcp"), header)
+	_, state = collect(state)
+	owner("200", "docker-proxy", "22")
+	writeFile(t, filepath.Join(proc, "net", "tcp"), header+row(port, "22"))
+	if obs, state = collect(state); len(obs) != 0 {
+		t.Fatalf("same program reopening the port must be quiet, got %+v", obs)
+	}
+	// port yang sama kini dibuka program lain
+	writeFile(t, filepath.Join(proc, "net", "tcp"), header)
+	_, state = collect(state)
+	owner("300", "nc", "23")
+	writeFile(t, filepath.Join(proc, "net", "tcp"), header+row(port, "23"))
+	if obs, _ = collect(state); len(obs) != 1 || obs[0].Attributes["process_before"] != "docker-proxy" {
+		t.Fatalf("different program on a remembered port must alert, got %+v", obs)
+	}
+}

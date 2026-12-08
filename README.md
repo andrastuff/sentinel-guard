@@ -109,6 +109,30 @@ sentinel set DEADMAN_URL
 | Kirim pesan uji | `sentinel test-notify` |
 | Lihat panduan di server | `cat /etc/sentinel-guard/PANDUAN.md` |
 
+### Daftar perintah
+Semua perintah dijalankan sebagai root. Bantuan singkat: `sentinel help`.
+
+| Perintah | Guna |
+|---|---|
+| `sentinel install [-audit-rules] [-no-start]` | Pasang atau upgrade: program, service, konfigurasi, panduan |
+| `sentinel uninstall [-purge]` | Copot service dan program; `-purge` juga menghapus konfigurasi dan data |
+| `sentinel set NAMA=nilai ...` | Ubah `sentinel.conf`; diperiksa dulu, salinan lama `.bak`, service di-restart |
+| `sentinel set NAMA` | Isi rahasia (password, token) tanpa ditampilkan di layar |
+| `sentinel keys` | Daftar key SSH di server: dikenal atau BELUM |
+| `sentinel keys add <fingerprint>...` / `add all` | Tambah key anggota tim |
+| `sentinel keys remove <fingerprint>...` | Hapus key dari daftar tim |
+| `sentinel doctor` | Periksa konfigurasi, sumber, saluran, key usang |
+| `sentinel test-notify` | Kirim pesan uji ke semua saluran |
+| `sentinel recent [-since 24h\|7d\|2026-12-01] [-until ...] [-severity warn] [-rule ssh.] [-json]` | Ringkasan temuan terakhir (disimpan 14 hari) |
+| `sentinel silence 30m [alasan]` | Mode senyap 1m–24h: hanya critical dan realtime yang dikirim |
+| `sentinel silence off` / `status` | Akhiri atau lihat mode senyap |
+| `sentinel scan-once [-from-start] [-only weblog,auditd] [-summary]` | Satu putaran pemeriksaan tanpa mengirim atau menyimpan; `-from-start` membaca log dari awal file (untuk menguji aturan) |
+| `sentinel init [-force]` | Buat ulang `sentinel.conf` dan `known_keys.txt` dari deteksi server (biasanya cukup lewat `install`) |
+| `sentinel run` | Menjalankan agen; dipakai oleh systemd, tidak perlu dijalankan manual |
+| `sentinel version` | Versi program |
+
+Semua perintah menerima `-config <file>` bila konfigurasi tidak di lokasi bawaan.
+
 ## Membaca alert
 
 ```

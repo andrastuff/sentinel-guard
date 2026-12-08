@@ -17,20 +17,32 @@ import (
 )
 
 // Listen mendeteksi port TCP listen baru dibanding baseline.
+//
+// Port yang pernah terlihat (listenMemory) tidak dilaporkan lagi saat muncul
+// kembali oleh program yang sama, mis. docker-proxy setelah container dibuat
+// ulang. Port yang sama tetapi dibuka program lain tetap dilaporkan.
 type Listen struct {
 	ProcRoot string
 	Interval time.Duration
 }
 
+const listenMemory = 30 * 24 * time.Hour
+
+type listenSeen struct {
+	At   int64  `json:"at"`             // unix detik terakhir terlihat
+	Proc string `json:"proc,omitempty"` // nama program (tanpa pid); kosong = belum diketahui
+}
+
 type listenState struct {
-	Init  bool     `json:"init"`
-	Ports []string `json:"ports"`
+	Init  bool                  `json:"init"`
+	Ports []string              `json:"ports"`
+	Seen  map[string]listenSeen `json:"seen,omitempty"`
 }
 
 func (c *Listen) Name() string         { return "listen" }
 func (c *Listen) Every() time.Duration { return c.Interval }
 
-func (c *Listen) Collect(_ context.Context, raw string, _ time.Time) ([]Observation, string, error) {
+func (c *Listen) Collect(_ context.Context, raw string, now time.Time) ([]Observation, string, error) {
 	var prev listenState
 	if raw != "" {
 		_ = json.Unmarshal([]byte(raw), &prev)
@@ -45,29 +57,54 @@ func (c *Listen) Collect(_ context.Context, raw string, _ time.Time) ([]Observat
 	if firstErr != nil {
 		return nil, raw, firstErr
 	}
-	known := map[string]bool{}
+	open := map[string]bool{}
 	for _, p := range prev.Ports {
-		known[p] = true
+		open[p] = true
+	}
+	seen := prev.Seen
+	if seen == nil {
+		seen = map[string]listenSeen{}
+	}
+	for _, p := range prev.Ports { // state lama tanpa "seen"
+		if _, ok := seen[p]; !ok {
+			seen[p] = listenSeen{At: now.Unix()}
+		}
 	}
 	var obs []Observation
-	if prev.Init {
-		var owners map[string]string
-		for addr, inode := range cur {
-			if known[addr] {
-				continue
+	var owners map[string]string
+	owner := func(inode string) string {
+		if owners == nil {
+			owners = socketOwners(c.ProcRoot)
+		}
+		return owners[inode]
+	}
+	for addr, inode := range cur {
+		s, remembered := seen[addr]
+		switch {
+		case open[addr]:
+			// masih terbuka sejak putaran sebelumnya
+		case !prev.Init:
+			s.Proc = procName(owner(inode)) // baseline awal
+		case remembered && now.Sub(time.Unix(s.At, 0)) <= listenMemory:
+			proc := owner(inode)
+			name := procName(proc)
+			if s.Proc != "" && name != "" && name != s.Proc {
+				obs = append(obs, listenObservation(addr, proc, s.Proc))
 			}
-			if owners == nil {
-				owners = socketOwners(c.ProcRoot)
+			if name != "" {
+				s.Proc = name
 			}
-			proc := owners[inode]
-			obs = append(obs, Observation{
-				Type: "network", RuleID: "network.listen_new", Severity: event.Warn,
-				Key:   "network.listen_new|" + addr,
-				Title: "Port listen baru " + addr + " oleh " + orUnknown(proc),
-				Attributes: map[string]any{
-					"listen": addr, "process": Clean(proc, 120),
-				},
-			})
+		default:
+			proc := owner(inode)
+			s.Proc = procName(proc)
+			obs = append(obs, listenObservation(addr, proc, ""))
+		}
+		s.At = now.Unix()
+		seen[addr] = s
+	}
+	for addr, s := range seen {
+		if now.Sub(time.Unix(s.At, 0)) > listenMemory {
+			delete(seen, addr)
 		}
 	}
 	ports := make([]string, 0, len(cur))
@@ -75,8 +112,29 @@ func (c *Listen) Collect(_ context.Context, raw string, _ time.Time) ([]Observat
 		ports = append(ports, addr)
 	}
 	sort.Strings(ports)
-	out, _ := json.Marshal(listenState{Init: true, Ports: ports})
+	out, _ := json.Marshal(listenState{Init: true, Ports: ports, Seen: seen})
 	return obs, string(out), nil
+}
+
+func listenObservation(addr, proc, before string) Observation {
+	title := "Port listen baru " + addr + " oleh " + orUnknown(proc)
+	attrs := map[string]any{"listen": addr, "process": Clean(proc, 120)}
+	if before != "" {
+		title = "Port " + addr + " kini dibuka " + orUnknown(proc) + " (sebelumnya " + Clean(before, 40) + ")"
+		attrs["process_before"] = Clean(before, 40)
+	}
+	return Observation{
+		Type: "network", RuleID: "network.listen_new", Severity: event.Warn,
+		Key: "network.listen_new|" + addr, Title: title, Attributes: attrs,
+	}
+}
+
+// procName membuang "[pid]" dari "comm[pid]".
+func procName(owner string) string {
+	if i := strings.LastIndex(owner, "["); i > 0 {
+		return owner[:i]
+	}
+	return owner
 }
 
 func orUnknown(s string) string {
