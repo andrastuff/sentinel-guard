@@ -1,0 +1,85 @@
+#!/bin/bash
+# crowdsec-nginx-deny: blokir IP CrowdSec di nginx berdasarkan IP asli pengunjung.
+#
+# Untuk situs di belakang CDN atau tunnel (Cloudflare, cloudflared): koneksi yang
+# sampai ke server berasal dari CDN, jadi firewall bouncer tidak bisa memblokir
+# pengunjung. nginx sudah tahu IP asli lewat real_ip, jadi blokir dilakukan di sini.
+#
+# Dipanggil oleh crowdsec-custom-bouncer:  add|del <ip> <durasi-detik> <alasan> <json>
+# dan oleh cron:                           sync   (membuang entri kedaluwarsa)
+# Skenario yang diblokir diatur di /etc/crowdsec/bouncers/crowdsec-custom-bouncer.yaml
+# (origins + scenarios_containing), bukan di sini.
+#
+# Hasil: /etc/nginx/conf.d/00-crowdsec-deny.conf (deny di level http), nginx di-reload
+# hanya bila isi berubah dan nginx -t lolos.
+set -u
+
+STATE=/var/lib/crowdsec-nginx-deny
+OUT=/etc/nginx/conf.d/00-crowdsec-deny.conf
+LOCK=/run/crowdsec-nginx-deny.lock
+DEFAULT_TTL=14400
+
+mkdir -p "$STATE"
+chmod 700 "$STATE"
+
+valid() {
+	[[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] || [[ "$1" =~ ^[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?$ ]]
+}
+
+now=$(date +%s)
+case "${1:-}" in
+add | del)
+	ip="${2:-}"
+	valid "$ip" || exit 0
+	f="$STATE/$(printf '%s' "$ip" | tr '/:' '_-')"
+	if [ "$1" = add ]; then
+		ttl="${3:-}"
+		[[ "$ttl" =~ ^[0-9]+$ ]] && [ "$ttl" -gt 0 ] || ttl=$DEFAULT_TTL
+		printf '%s %s\n' "$ip" "$((now + ttl))" >"$f"
+	else
+		rm -f "$f"
+	fi
+	;;
+sync) ;;
+*) exit 0 ;;
+esac
+
+# Gabungkan panggilan beruntun: satu proses membangun ulang file, yang lain cukup
+# menandai "dirty" lalu keluar.
+touch "$STATE/.dirty"
+exec 9>"$LOCK"
+flock -n 9 || exit 0
+while [ -e "$STATE/.dirty" ]; do
+	rm -f "$STATE/.dirty"
+	sleep 2
+	now=$(date +%s)
+	tmp=$(mktemp /etc/nginx/.crowdsec-deny.XXXXXX)
+	{
+		echo "# Dibuat otomatis oleh crowdsec-nginx-deny (CrowdSec custom bouncer). Jangan diedit."
+		for f in "$STATE"/*; do
+			[ -f "$f" ] || continue
+			read -r ip exp <"$f" || continue
+			if [ "${exp:-0}" -le "$now" ]; then
+				rm -f "$f"
+				continue
+			fi
+			valid "$ip" && echo "deny $ip;"
+		done
+	} >"$tmp"
+	chmod 644 "$tmp"
+	if [ -f "$OUT" ] && cmp -s "$tmp" "$OUT"; then
+		rm -f "$tmp"
+		continue
+	fi
+	old=$(mktemp)
+	[ -f "$OUT" ] && cp -p "$OUT" "$old"
+	mv "$tmp" "$OUT"
+	if nginx -t -q 2>/dev/null; then
+		systemctl reload nginx
+		logger -t crowdsec-nginx-deny "daftar deny diperbarui: $(grep -c '^deny ' "$OUT") IP"
+	else
+		if [ -s "$old" ]; then cp -p "$old" "$OUT"; else rm -f "$OUT"; fi
+		logger -t crowdsec-nginx-deny "nginx -t gagal; daftar deny lama dipertahankan"
+	fi
+	rm -f "$old"
+done

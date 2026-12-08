@@ -47,7 +47,7 @@ Rahasia di baris perintah (`hvs.`, `Bearer`, `AKIA…`, `ghp_`, private key, `us
 | rule_id | Severity | Memicu bila |
 |---|---|---|
 | `crowdsec.decision_exploit` | critical | Keputusan baru dengan skenario CVE/exploit/RCE/webshell/SQLi |
-| `crowdsec.decision` | warn | Keputusan baru lainnya dari deteksi lokal |
+| `crowdsec.decision` | info | Keputusan baru lainnya dari deteksi lokal (pemindai, brute-force): masuk ringkasan harian |
 | `crowdsec.decision_manual` | info | Keputusan dari `cscli` atau console |
 | `crowdsec.overflow` | warn | Terlalu banyak keputusan dalam satu putaran |
 

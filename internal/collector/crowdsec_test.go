@@ -103,7 +103,7 @@ func TestCrowdSecStreamBaselineThenDelta(t *testing.T) {
 		key string
 		sev event.Severity
 	}{
-		"crowdsec.decision":         {"crowdsec.decision|crowdsecurity/http-probing", event.Warn},
+		"crowdsec.decision":         {"crowdsec.decision|crowdsecurity/http-probing", event.Info},
 		"crowdsec.decision_exploit": {"crowdsec.decision_exploit|crowdsecurity/http-cve-2021-41773", event.Critical},
 		"crowdsec.decision_manual":  {"crowdsec.decision_manual|manual 'ban' from 'localhost'", event.Info},
 	}

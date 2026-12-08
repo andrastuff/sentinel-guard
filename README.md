@@ -37,6 +37,36 @@ Yang dibutuhkan:
 - Server Linux dengan systemd (Ubuntu, Debian, RHEL, dan sejenisnya) dan akses root.
 - Git dan [Go 1.23+](https://go.dev/dl/) di komputer yang dipakai untuk build.
 
+### Mulai dari server kosong
+Sentinel bisa jalan tanpa auditd dan CrowdSec, tetapi keduanya sangat disarankan: auditd melihat setiap program yang dijalankan (termasuk yang hanya hidup sekejap), CrowdSec mengenali serangan web dan SSH lalu bisa memblokirnya. **Pasang keduanya sebelum Sentinel** agar dikenali otomatis saat instalasi.
+
+**1. auditd**
+```sh
+sudo apt-get install -y auditd && sudo systemctl enable --now auditd     # Ubuntu/Debian
+sudo dnf install -y audit && sudo systemctl enable --now auditd          # RHEL/Rocky/Alma
+```
+
+**2. CrowdSec** (repositori resmi, lalu deteksi serangan web dan DDoS)
+```sh
+curl -s https://install.crowdsec.net | sudo sh
+sudo apt-get install -y crowdsec                        # RHEL: sudo dnf install -y crowdsec
+sudo cscli collections install crowdsecurity/http-dos  # deteksi DDoS lapisan web
+sudo systemctl reload crowdsec
+```
+Saat dipasang, CrowdSec mengenali layanan yang ada (nginx, sshd, dll.) dan memasang aturannya. Sampai tahap ini CrowdSec hanya **mendeteksi**. Untuk memblokir, lihat [CrowdSec: memblokir serangan](#crowdsec-memblokir-serangan).
+
+**3. Sentinel**, dengan aturan auditd bawaan:
+```sh
+git clone https://github.com/andrastuff/sentinel-guard.git
+cd sentinel-guard
+scripts/deploy.sh root@<alamat-server> -audit-rules     # atau Cara B di bawah, dengan: sudo ./sentinel install -audit-rules
+```
+Lanjutkan ke [Setelah instalasi](#setelah-instalasi).
+
+auditd atau CrowdSec baru dipasang setelah Sentinel? auditd: jalankan `sudo sentinel install -audit-rules`. CrowdSec: lihat bagian [CrowdSec](#crowdsec) untuk membuat key-nya.
+
+Server sudah punya auditd dan CrowdSec? Langsung pakai Cara A atau B.
+
 ### Cara A: dari komputer Anda (disarankan)
 Server tidak perlu Go. Program di-build di komputer Anda lalu dikirim lewat SSH.
 ```sh
@@ -227,6 +257,34 @@ sentinel set CROWDSEC_API_KEY                    # tempel key tadi
 ```
 
 Opsional: `sentinel set CROWDSEC_ALERT_DETAILS=on` menambahkan detail serangan ke alert (path yang diserang, metode, jumlah event). Untuk ini Sentinel membaca alert memakai kredensial mesin CrowdSec (`/etc/crowdsec/local_api_credentials.yaml`). Kredensial itu sebenarnya bisa menulis ke CrowdSec, walau Sentinel hanya membaca; karena itu bawaannya mati.
+
+Keputusan CrowdSec biasa (pemindai, brute-force) masuk ringkasan harian (`crowdsec.decision`, info). Percobaan eksploit (`crowdsec.decision_exploit`) tetap critical dan dikirim saat itu juga.
+
+### CrowdSec: memblokir serangan
+CrowdSec sendiri hanya memutuskan "IP ini di-ban"; yang benar-benar memblokir adalah **bouncer**. Tanpa bouncer, IP yang di-ban tetap bisa mengakses server. Sentinel tidak memblokir apa pun; bagian ini opsional dan berdiri sendiri.
+
+**Akses langsung ke server** (SSH, port yang terbuka ke internet):
+```sh
+sudo apt-get install -y crowdsec-firewall-bouncer-iptables   # RHEL: dnf install crowdsec-firewall-bouncer-iptables
+```
+Bila ada Docker, tambahkan `DOCKER-USER` di `iptables_chains` pada `/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml`, lalu `sudo systemctl restart crowdsec-firewall-bouncer`. Bouncer ini juga menerapkan blocklist komunitas CrowdSec.
+
+**Situs di belakang CDN atau tunnel (mis. Cloudflare):** koneksi yang sampai ke server berasal dari CDN, jadi firewall bouncer tidak bisa memblokir pengunjung. Pilihannya:
+- Blokir di CDN (bouncer Cloudflare, butuh API token akun Cloudflare). Paling efektif untuk DDoS besar karena trafik dihentikan sebelum sampai ke server.
+- Blokir di nginx berdasarkan IP asli (`real_ip`). Bila nginx punya modul lua, pakai `crowdsec-nginx-bouncer`. Bila tidak (mis. nginx bawaan Ubuntu 22.04), pakai `contrib/crowdsec-nginx-deny/`: CrowdSec custom bouncer menulis daftar `deny` nginx dan me-reload nginx hanya bila isinya berubah dan `nginx -t` lolos:
+  ```sh
+  sudo apt-get install -y crowdsec-custom-bouncer
+  sudo install -m 0755 contrib/crowdsec-nginx-deny/crowdsec-nginx-deny /usr/local/sbin/
+  # salin isi contrib/crowdsec-nginx-deny/crowdsec-custom-bouncer.yaml.example ke
+  # /etc/crowdsec/bouncers/crowdsec-custom-bouncer.yaml, lalu:
+  echo "*/5 * * * * root /usr/local/sbin/crowdsec-nginx-deny sync" | sudo tee /etc/cron.d/crowdsec-nginx-deny
+  sudo systemctl restart crowdsec-custom-bouncer
+  ```
+
+Sebelum menyalakan pemblokiran:
+- **Whitelist IP sendiri:** IP server, kantor/VPN, dan rentang IP CDN (`/etc/crowdsec/parsers/s02-enrich/`). Ban pada IP CDN memutus seluruh situs.
+- **Pengguna seluler berbagi IP (CGNAT).** Ban karena gagal login atau 404 beruntun bisa ikut memblokir banyak pengguna asli. Contoh konfigurasi di `contrib/` hanya memblokir DoS, eksploit, dan ban manual di web. Skenario `http-dos-switching-ua` sebaiknya disimulasikan saja: `sudo cscli simulation enable crowdsecurity/http-dos-switching-ua`.
+- **Ban manual di web:** alasannya harus memuat kata `manual`, mis. `sudo cscli decisions add -i 1.2.3.4 -d 4h -R "manual: spam form"`. Hapus dengan `sudo cscli decisions delete -i 1.2.3.4`.
 
 ### Webhook (opsional)
 Untuk meneruskan semua kejadian ke sistem lain (SIEM, SOAR): `sentinel set WEBHOOK_URL=https://...` dan `sentinel set WEBHOOK_TOKEN`. Format data: `schemas/event.v1.json`.

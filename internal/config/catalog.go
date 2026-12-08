@@ -51,7 +51,7 @@ var Catalog = []RuleInfo{
 	{ID: "audit.overflow", Group: "auditd", Severity: "warn", Help: "Terlalu banyak kejadian audit dalam satu putaran"},
 
 	{ID: "crowdsec.decision_exploit", Group: "CrowdSec", Severity: "critical", Help: "CrowdSec memblokir IP yang mencoba exploit/CVE/webshell"},
-	{ID: "crowdsec.decision", Group: "CrowdSec", Severity: "warn", Help: "CrowdSec memblokir IP (brute force, pemindaian, dll.)"},
+	{ID: "crowdsec.decision", Group: "CrowdSec", Severity: "info", Help: "CrowdSec memblokir IP (brute force, pemindaian, dll.); masuk ringkasan harian"},
 	{ID: "crowdsec.decision_manual", Group: "CrowdSec", Severity: "info", Help: "Blokir manual lewat cscli/console"},
 	{ID: "crowdsec.overflow", Group: "CrowdSec", Severity: "warn", Help: "Terlalu banyak keputusan CrowdSec dalam satu putaran"},
 

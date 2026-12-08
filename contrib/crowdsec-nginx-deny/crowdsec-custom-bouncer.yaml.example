@@ -1,0 +1,12 @@
+# Potongan untuk /etc/crowdsec/bouncers/crowdsec-custom-bouncer.yaml
+# (paket crowdsec-custom-bouncer). Baris lain biarkan seperti bawaan paket.
+bin_path: /usr/local/sbin/crowdsec-nginx-deny
+feed_via_stdin: false
+
+# Di web hanya DoS, eksploit, dan ban manual (alasan harus memuat kata "manual").
+# Gagal login, 404 beruntun, dan crawling sengaja tidak diblokir di web: pengguna
+# seluler sering berbagi satu IP operator (CGNAT).
+scenarios_containing: ["http-dos", "cve", "CVE", "backdoor", "sensitive-files", "path-traversal", "sqli", "xss", "open-proxy", "manual"]
+
+# Hanya keputusan lokal. Blocklist komunitas (CAPI) cukup diterapkan firewall bouncer.
+origins: ["crowdsec", "cscli"]

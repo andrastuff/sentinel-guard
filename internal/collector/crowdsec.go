@@ -277,7 +277,7 @@ func crowdsecRule(scenario, origin string) (string, event.Severity, string) {
 	case crowdsecExploit.MatchString(scenario):
 		return "crowdsec.decision_exploit", event.Critical, "CrowdSec EKSPLOIT"
 	default:
-		return "crowdsec.decision", event.Warn, "CrowdSec"
+		return "crowdsec.decision", event.Info, "CrowdSec"
 	}
 }
 
