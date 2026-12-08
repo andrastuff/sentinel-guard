@@ -10,17 +10,22 @@
 # Skenario yang diblokir diatur di /etc/crowdsec/bouncers/crowdsec-custom-bouncer.yaml
 # (origins + scenarios_containing), bukan di sini.
 #
-# Hasil: /etc/nginx/conf.d/00-crowdsec-deny.conf (deny di level http), nginx di-reload
-# hanya bila isi berubah dan nginx -t lolos.
+# Hasil: /var/lib/nginx-deny/crowdsec.conf, dimuat oleh include statis di nginx:
+#   echo 'include /var/lib/nginx-deny/*.conf;' > /etc/nginx/conf.d/00-dynamic-deny.conf
+# Sengaja di luar /etc/nginx: daftar yang berubah otomatis tidak boleh memicu audit
+# nginx_conf / pengawasan persistence. nginx di-reload hanya bila isi berubah dan
+# nginx -t lolos.
 set -u
 
 STATE=/var/lib/crowdsec-nginx-deny
-OUT=/etc/nginx/conf.d/00-crowdsec-deny.conf
+OUTDIR=/var/lib/nginx-deny
+OUT=$OUTDIR/crowdsec.conf
 LOCK=/run/crowdsec-nginx-deny.lock
 DEFAULT_TTL=14400
 
-mkdir -p "$STATE"
+mkdir -p "$STATE" "$OUTDIR"
 chmod 700 "$STATE"
+chmod 755 "$OUTDIR"
 
 valid() {
 	[[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] || [[ "$1" =~ ^[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?$ ]]
@@ -53,7 +58,7 @@ while [ -e "$STATE/.dirty" ]; do
 	rm -f "$STATE/.dirty"
 	sleep 2
 	now=$(date +%s)
-	tmp=$(mktemp /etc/nginx/.crowdsec-deny.XXXXXX)
+	tmp=$(mktemp "$OUTDIR/.crowdsec.XXXXXX")
 	{
 		echo "# Dibuat otomatis oleh crowdsec-nginx-deny (CrowdSec custom bouncer). Jangan diedit."
 		for f in "$STATE"/*; do

@@ -275,11 +275,15 @@ Bila ada Docker, tambahkan `DOCKER-USER` di `iptables_chains` pada `/etc/crowdse
   ```sh
   sudo apt-get install -y crowdsec-custom-bouncer
   sudo install -m 0755 contrib/crowdsec-nginx-deny/crowdsec-nginx-deny /usr/local/sbin/
+  sudo install -d -m 0755 /var/lib/nginx-deny
+  echo 'include /var/lib/nginx-deny/*.conf;' | sudo tee /etc/nginx/conf.d/00-dynamic-deny.conf
+  sudo nginx -t && sudo systemctl reload nginx
   # salin isi contrib/crowdsec-nginx-deny/crowdsec-custom-bouncer.yaml.example ke
   # /etc/crowdsec/bouncers/crowdsec-custom-bouncer.yaml, lalu:
   echo "*/5 * * * * root /usr/local/sbin/crowdsec-nginx-deny sync" | sudo tee /etc/cron.d/crowdsec-nginx-deny
   sudo systemctl restart crowdsec-custom-bouncer
   ```
+  Daftar `deny` sengaja ditulis di `/var/lib/nginx-deny/`, bukan di `/etc/nginx/`: `/etc/nginx` diawasi auditd (`nginx_conf`) dan Sentinel, sehingga setiap ban otomatis akan menjadi notifikasi. Skrip lain yang menulis daftar blokir otomatis (mis. action fail2ban) sebaiknya menaruh filenya di folder yang sama.
 
 Sebelum menyalakan pemblokiran:
 - **Whitelist IP sendiri:** IP server, kantor/VPN, dan rentang IP CDN (`/etc/crowdsec/parsers/s02-enrich/`). Ban pada IP CDN memutus seluruh situs.
