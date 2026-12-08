@@ -1,6 +1,9 @@
 package config
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -358,5 +361,79 @@ func TestSSHAutoSelectsJournaldWithoutRsyslog(t *testing.T) {
 	if cfg.Collectors.SSH.AuthLog != "journald" || !cfg.Collectors.SSH.Enabled {
 		t.Fatalf("expected ssh source journald enabled on host without rsyslog, got AuthLog=%q Enabled=%v Sources=%v",
 			cfg.Collectors.SSH.AuthLog, cfg.Collectors.SSH.Enabled, cfg.Sources)
+	}
+}
+
+func TestDetectCloudPublicIPs(t *testing.T) {
+	// 1. Jika NIC lokal sudah punya IP publik, metadata tidak boleh dipanggil.
+	called := false
+	got := appendCloudPublicIPsIfNAT([]string{"127.0.0.1", "203.0.113.10"}, func() []string {
+		called = true
+		return []string{"198.51.100.2"}
+	})
+	if called {
+		t.Fatal("metadata detector should not run when host already has a public NIC IP")
+	}
+	if !reflect.DeepEqual(got, []string{"127.0.0.1", "203.0.113.10"}) {
+		t.Fatalf("unexpected ips: %v", got)
+	}
+
+	// 2. Simulasi Alibaba (plain GET), AWS (IMDSv2 token), respon invalid (HTML/private IP), dan timeout.
+	aliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("8.215.8.155\n"))
+	}))
+	defer aliSrv.Close()
+
+	awsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/latest/api/token" {
+			if r.Header.Get("X-aws-ec2-metadata-token-ttl-seconds") == "" {
+				http.Error(w, "missing ttl", http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte("tok-123"))
+			return
+		}
+		if r.Header.Get("X-aws-ec2-metadata-token") != "tok-123" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte("198.51.100.42"))
+	}))
+	defer awsSrv.Close()
+
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/private" {
+			_, _ = w.Write([]byte("172.25.34.242"))
+			return
+		}
+		_, _ = w.Write([]byte("<html>404</html>"))
+	}))
+	defer badSrv.Close()
+
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(400 * time.Millisecond)
+		_, _ = w.Write([]byte("203.0.113.99"))
+	}))
+	defer slowSrv.Close()
+
+	detected := detectCloudPublicIPs(context.Background(), []cloudMetaEndpoint{
+		{url: aliSrv.URL + "/latest/meta-data/eipv4"},
+		{url: awsSrv.URL + "/latest/meta-data/public-ipv4", imdsTokenURL: awsSrv.URL + "/latest/api/token"},
+		{url: badSrv.URL + "/private"},
+		{url: badSrv.URL + "/html"},
+		{url: slowSrv.URL + "/slow"},
+	}, 150*time.Millisecond)
+
+	want := []string{"198.51.100.42", "8.215.8.155"}
+	if !reflect.DeepEqual(detected, want) {
+		t.Fatalf("got detected %v, want %v", detected, want)
+	}
+
+	merged := appendCloudPublicIPsIfNAT([]string{"127.0.0.1", "172.25.34.242"}, func() []string {
+		return detected
+	})
+	wantMerged := []string{"127.0.0.1", "172.25.34.242", "198.51.100.42", "8.215.8.155"}
+	if !reflect.DeepEqual(merged, wantMerged) {
+		t.Fatalf("got merged %v, want %v", merged, wantMerged)
 	}
 }

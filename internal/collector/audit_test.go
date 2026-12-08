@@ -406,3 +406,32 @@ func TestAuditReadOnlyAuditctlIsInfo(t *testing.T) {
 		t.Fatalf("auditctl -D must stay critical: %s %q", o.Severity, o.Title)
 	}
 }
+
+func TestAuditRoutineWebSetuidDemotedAndRealSetuidCritical(t *testing.T) {
+	c := newAudit(t)
+	c.KeySeverity["www_setuid"] = "critical"
+
+	// Kasus 1: php-fpm8.2 non-root memanggil setuid(33) (a0=21 hex) -> harus diturunkan ke Info.
+	routine := strings.Replace(sysRec(80, "105", "4294967295", "33", `"php-fpm8.2"`, `"/usr/sbin/php-fpm8.2"`, `"www_setuid"`),
+		"a0=5563", "a0=21", 1) + "\n" + hdr("EOE", 80)
+	o := only(t, collectAudit(t, c, routine))
+	if o.Severity != event.Info {
+		t.Fatalf("routine php-fpm non-root setuid must be info: got %s (%s)", o.Severity, o.Title)
+	}
+
+	// Kasus 2: eskalasi ke root (a0=0) -> harus tetap Critical.
+	escalate := strings.Replace(sysRec(81, "105", "4294967295", "33", `"php-fpm8.2"`, `"/usr/sbin/php-fpm8.2"`, `"www_setuid"`),
+		"a0=5563", "a0=0", 1) + "\n" + hdr("EOE", 81)
+	o = only(t, collectAudit(t, c, escalate))
+	if o.Severity != event.Critical {
+		t.Fatalf("setuid(0) must stay critical: got %s (%s)", o.Severity, o.Title)
+	}
+
+	// Kasus 3: biner asing (/tmp/.pwn) -> harus tetap Critical meski a0 non-zero.
+	rogue := strings.Replace(sysRec(82, "105", "4294967295", "33", `".pwn"`, `"/tmp/.pwn"`, `"www_setuid"`),
+		"a0=5563", "a0=21", 1) + "\n" + hdr("EOE", 82)
+	o = only(t, collectAudit(t, c, rogue))
+	if o.Severity != event.Critical {
+		t.Fatalf("unknown binary setuid must stay critical: got %s (%s)", o.Severity, o.Title)
+	}
+}

@@ -221,8 +221,10 @@ func (e *auditEvent) key() string {
 var x8664Syscalls = map[string]string{
 	"1": "write", "2": "open", "44": "sendto", "59": "execve", "76": "truncate", "77": "ftruncate",
 	"82": "rename", "84": "rmdir", "85": "creat", "87": "unlink", "90": "chmod", "91": "fchmod",
-	"92": "chown", "93": "fchown", "94": "lchown", "257": "openat", "260": "fchownat",
-	"263": "unlinkat", "264": "renameat", "268": "fchmodat", "316": "renameat2", "322": "execveat", "437": "openat2",
+	"92": "chown", "93": "fchown", "94": "lchown", "105": "setuid", "106": "setgid",
+	"113": "setreuid", "114": "setregid", "117": "setresuid", "119": "setresgid",
+	"257": "openat", "260": "fchownat", "263": "unlinkat", "264": "renameat", "268": "fchmodat",
+	"316": "renameat2", "322": "execveat", "437": "openat2",
 }
 
 // syscallName memakai SYSCALL= dari ENRICHED; untuk RAW hanya nomor x86_64.
@@ -669,6 +671,8 @@ func (r *auditRun) evaluate(ev *auditEvent) (auditFinding, bool) {
 		f.sev = auditSeverity(mode)
 		if key == "audit_tools" && isExec && readOnlyAuditctl.MatchString(cmd) {
 			f.sev = event.Info // hanya membaca status/aturan, tidak mengubah apa pun
+		} else if isRoutineWebSetuid(key, ev, rawExe, isExec) {
+			f.sev = event.Info // lifecycle rutin worker web non-root (mis. php-fpm setuid(www-data))
 		}
 		var target, verb string
 		switch {
@@ -805,4 +809,53 @@ func redactSecrets(s string) string {
 		s = p.re.ReplaceAllString(s, p.repl)
 	}
 	return s
+}
+
+// isRoutineWebSetuid mendeteksi syscall setuid/setgid non-root dari daemon web sistem
+// (mis. php-fpm8.2 memanggil setuid(33) saat sudah berjalan sebagai www-data).
+// Eskalasi ke root (uid/euid/suid/argumen=0), execve, atau biner tak dikenal tetap Critical.
+func isRoutineWebSetuid(key string, ev *auditEvent, rawExe string, isExec bool) bool {
+	if isExec || (key != "www_setuid" && key != "web_setuid") {
+		return false
+	}
+	sc := ev.syscallName()
+	switch sc {
+	case "setuid", "setgid", "setreuid", "setregid", "setresuid", "setresgid":
+	default:
+		return false
+	}
+	uid, euid, suid, fsuid := ev.raw("uid"), ev.raw("euid"), ev.raw("suid"), ev.raw("fsuid")
+	if uid == "" || uid == "0" || euid == "" || euid == "0" || suid == "0" || fsuid == "0" {
+		return false
+	}
+	a0 := strings.TrimPrefix(strings.ToLower(ev.raw("a0")), "0x")
+	if a0 == "" || a0 == "0" {
+		return false
+	}
+	if sc == "setreuid" || sc == "setregid" || sc == "setresuid" || sc == "setresgid" {
+		a1 := strings.TrimPrefix(strings.ToLower(ev.raw("a1")), "0x")
+		if a1 == "0" {
+			return false
+		}
+	}
+	if sc == "setresuid" || sc == "setresgid" {
+		a2 := strings.TrimPrefix(strings.ToLower(ev.raw("a2")), "0x")
+		if a2 == "0" {
+			return false
+		}
+	}
+	switch path.Dir(rawExe) {
+	case "/usr/sbin", "/usr/bin", "/sbin", "/bin":
+	default:
+		return false
+	}
+	base := path.Base(rawExe)
+	switch {
+	case strings.HasPrefix(base, "php-fpm"), strings.HasPrefix(base, "uwsgi"):
+		return true
+	case base == "apache2", base == "httpd", base == "nginx", base == "lighttpd",
+		base == "caddy", base == "cron", base == "crond", base == "fcgiwrap":
+		return true
+	}
+	return false
 }

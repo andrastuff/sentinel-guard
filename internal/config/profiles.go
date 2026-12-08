@@ -1,12 +1,17 @@
 package config
 
 import (
+	"context"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Host adalah pandangan konfigurasi terhadap sistem berkas untuk deteksi
@@ -89,7 +94,153 @@ func interfaceIPs() ([]string, error) {
 			out = append(out, ipnet.IP.String())
 		}
 	}
-	return out, nil
+	return appendCloudPublicIPsIfNAT(out, func() []string {
+		return detectCloudPublicIPs(context.Background(), defaultCloudMetadataEndpoints(), 300*time.Millisecond)
+	}), nil
+}
+
+type cloudMetaEndpoint struct {
+	url          string
+	imdsTokenURL string
+	headerKey    string
+	headerVal    string
+}
+
+func defaultCloudMetadataEndpoints() []cloudMetaEndpoint {
+	return []cloudMetaEndpoint{
+		// Alibaba Cloud ECS EIP
+		{url: "http://100.100.100.200/latest/meta-data/eipv4"},
+		// AWS EC2 (IMDSv2 dengan fallback IMDSv1) & OpenStack
+		{url: "http://169.254.169.254/latest/meta-data/public-ipv4", imdsTokenURL: "http://169.254.169.254/latest/api/token"},
+		// DigitalOcean
+		{url: "http://169.254.169.254/metadata/v1/interfaces/public/0/ipv4/address"},
+		// Google Cloud Platform
+		{
+			url:       "http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip",
+			headerKey: "Metadata-Flavor",
+			headerVal: "Google",
+		},
+	}
+}
+
+func isPublicIP(ip net.IP) bool {
+	return ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() &&
+		!ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast()
+}
+
+// appendCloudPublicIPsIfNAT menambahkan IP publik hasil deteksi metadata hanya jika
+// belum ada satu pun IP publik di interface jaringan lokal (host di belakang NAT cloud).
+func appendCloudPublicIPsIfNAT(local []string, detect func() []string) []string {
+	seen := make(map[string]bool, len(local))
+	hasPublic := false
+	for _, s := range local {
+		seen[s] = true
+		if isPublicIP(net.ParseIP(strings.TrimSpace(s))) {
+			hasPublic = true
+		}
+	}
+	if hasPublic || detect == nil {
+		return local
+	}
+	for _, pub := range detect() {
+		if !seen[pub] {
+			seen[pub] = true
+			local = append(local, pub)
+		}
+	}
+	return local
+}
+
+func detectCloudPublicIPs(ctx context.Context, endpoints []cloudMetaEndpoint, timeout time.Duration) []string {
+	if len(endpoints) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			Proxy: nil,
+			DialContext: (&net.Dialer{
+				Timeout: timeout,
+			}).DialContext,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	var (
+		mu   sync.Mutex
+		seen = map[string]bool{}
+		out  []string
+		wg   sync.WaitGroup
+	)
+	for _, ep := range endpoints {
+		wg.Add(1)
+		go func(ep cloudMetaEndpoint) {
+			defer wg.Done()
+			ip := fetchMetadataPublicIP(ctx, client, ep)
+			if ip == "" {
+				return
+			}
+			mu.Lock()
+			if !seen[ip] {
+				seen[ip] = true
+				out = append(out, ip)
+			}
+			mu.Unlock()
+		}(ep)
+	}
+	wg.Wait()
+	sort.Strings(out)
+	return out
+}
+
+func fetchMetadataPublicIP(ctx context.Context, client *http.Client, ep cloudMetaEndpoint) string {
+	var imdsToken string
+	if ep.imdsTokenURL != "" {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, ep.imdsTokenURL, nil)
+		if err == nil {
+			req.Header.Set("X-aws-ec2-metadata-token-ttl-seconds", "60")
+			if resp, err := client.Do(req); err == nil {
+				if resp.StatusCode == http.StatusOK {
+					if b, err := io.ReadAll(io.LimitReader(resp.Body, 256)); err == nil {
+						imdsToken = strings.TrimSpace(string(b))
+					}
+				}
+				resp.Body.Close()
+			}
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.url, nil)
+	if err != nil {
+		return ""
+	}
+	if imdsToken != "" {
+		req.Header.Set("X-aws-ec2-metadata-token", imdsToken)
+	}
+	if ep.headerKey != "" {
+		req.Header.Set(ep.headerKey, ep.headerVal)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 128))
+	if err != nil {
+		return ""
+	}
+	ip := net.ParseIP(strings.TrimSpace(string(b)))
+	if !isPublicIP(ip) {
+		return ""
+	}
+	return ip.String()
 }
 
 // Profile menambah pola pemantauan untuk satu jenis stack.
