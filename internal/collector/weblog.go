@@ -100,7 +100,7 @@ func (c *WebLog) Collect(_ context.Context, state string, _ time.Time) ([]Observ
 			stats[r.IP] = s
 		}
 		s.total++
-		if idParam.MatchString(r.Path) {
+		if idParam.MatchString(r.Path) && !isNextRSCPrefetch(r.Method, r.Path) {
 			s.enum++
 		}
 		s.ua = r.UA
@@ -244,6 +244,32 @@ func sumValues(m map[string]int) int {
 		t += v
 	}
 	return t
+}
+
+// isNextRSCPrefetch mengenali prefetch Next.js App Router (<Link> ?_rsc=...) pada
+// halaman non-API agar daftar item ber-UUID tidak memicu false positive web.id_enum.
+// Request non-GET, endpoint /api/, atau query berparameter id/uuid tetap dihitung.
+func isNextRSCPrefetch(method, rawPath string) bool {
+	if !strings.EqualFold(method, "GET") {
+		return false
+	}
+	p, q, ok := strings.Cut(rawPath, "?")
+	if !ok || q == "" || strings.HasPrefix(strings.ToLower(p), "/api/") {
+		return false
+	}
+	hasRSC := false
+	for _, part := range strings.Split(q, "&") {
+		k, v, _ := strings.Cut(part, "=")
+		switch strings.ToLower(k) {
+		case "_rsc":
+			if v != "" {
+				hasRSC = true
+			}
+		case "id", "uuid", "invoice_id", "user_id":
+			return false
+		}
+	}
+	return hasRSC
 }
 
 func topN(m map[string]int, n int) []map[string]any {

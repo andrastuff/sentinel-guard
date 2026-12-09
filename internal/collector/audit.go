@@ -844,17 +844,21 @@ func isRoutineWebSetuid(key string, ev *auditEvent, rawExe string, isExec bool) 
 			return false
 		}
 	}
-	switch path.Dir(rawExe) {
+	cleanExe := strings.TrimSuffix(rawExe, " (deleted)")
+	switch path.Dir(cleanExe) {
 	case "/usr/sbin", "/usr/bin", "/sbin", "/bin":
 	default:
 		return false
 	}
-	base := path.Base(rawExe)
+	base := path.Base(cleanExe)
+	comm := ev.str("comm")
 	switch {
 	case strings.HasPrefix(base, "php-fpm"), strings.HasPrefix(base, "uwsgi"):
 		return true
 	case base == "apache2", base == "httpd", base == "nginx", base == "lighttpd",
-		base == "caddy", base == "cron", base == "crond", base == "fcgiwrap":
+		base == "caddy", base == "cron", base == "crond", base == "fcgiwrap", base == "supervisord":
+		return true
+	case comm == "supervisord" && strings.HasPrefix(base, "python"):
 		return true
 	}
 	return false

@@ -434,4 +434,27 @@ func TestAuditRoutineWebSetuidDemotedAndRealSetuidCritical(t *testing.T) {
 	if o.Severity != event.Critical {
 		t.Fatalf("unknown binary setuid must stay critical: got %s (%s)", o.Severity, o.Title)
 	}
+
+	// Kasus 4: supervisord (comm=supervisord, exe=/usr/bin/python3.10 atau "(deleted)") memanggil setuid(33) -> Info.
+	for idx, exe := range []string{"/usr/bin/python3.10", "/usr/bin/python3.10 (deleted)"} {
+		seq := 83 + idx
+		sup := strings.Replace(sysRec(seq, "105", "4294967295", "33", `"supervisord"`, exe, `"www_setuid"`),
+			"a0=5563", "a0=21", 1) + "\n" + hdr("EOE", seq)
+		o = only(t, collectAudit(t, c, sup))
+		if o.Severity != event.Info {
+			t.Fatalf("supervisord non-root setuid (%s) must be info: got %s (%s)", exe, o.Severity, o.Title)
+		}
+	}
+
+	// Kasus 5: supervisord eskalasi ke root (a0=0) & python3 sembarang (comm bukan supervisord) -> tetap Critical.
+	supEsc := strings.Replace(sysRec(85, "105", "4294967295", "33", `"supervisord"`, `/usr/bin/python3.10`, `"www_setuid"`),
+		"a0=5563", "a0=0", 1) + "\n" + hdr("EOE", 85)
+	if o = only(t, collectAudit(t, c, supEsc)); o.Severity != event.Critical {
+		t.Fatalf("supervisord setuid(0) must stay critical: got %s", o.Severity)
+	}
+	py := strings.Replace(sysRec(86, "105", "4294967295", "33", `"python3.10"`, `/usr/bin/python3.10`, `"www_setuid"`),
+		"a0=5563", "a0=21", 1) + "\n" + hdr("EOE", 86)
+	if o = only(t, collectAudit(t, c, py)); o.Severity != event.Critical {
+		t.Fatalf("arbitrary python setuid must stay critical: got %s", o.Severity)
+	}
 }

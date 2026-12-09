@@ -126,3 +126,45 @@ func TestAppLogRCEAndDecryptBurst(t *testing.T) {
 		t.Fatalf("got %v", rules)
 	}
 }
+
+func TestWebLogSkipsNextRSCPrefetchForIdEnum(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "gajianv2.access.log")
+	writeFile(t, log, "")
+	c := newWebLog(t, filepath.Join(dir, "*access.log"))
+	_, state, err := c.Collect(context.Background(), "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var b strings.Builder
+	// 25 prefetch Next.js RSC ber-UUID pada route halaman -> tidak boleh memicu web.id_enum.
+	for i := 0; i < 25; i++ {
+		b.WriteString(line("198.51.100.10", "GET", fmt.Sprintf("/dashboard/loan/detail/%08d-5abc-43e7-8037-767b29e1c64c?_rsc=cpxJx4mgOFqYgUG8", i), 200))
+	}
+	// Bypass attempt pada /api/ atau dengan ?id= tetap memicu web.id_enum.
+	for i := 0; i < 20; i++ {
+		b.WriteString(line("198.51.100.20", "GET", fmt.Sprintf("/api/v1/loans/%08d-5abc-43e7-8037-767b29e1c64c?_rsc=fake", i), 200))
+	}
+	for i := 0; i < 20; i++ {
+		b.WriteString(line("198.51.100.30", "GET", fmt.Sprintf("/documents?id=%d&_rsc=fake", i), 200))
+	}
+	appendFile(t, log, b.String())
+
+	obs, _, err := c.Collect(context.Background(), state, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIPs := map[string]bool{}
+	for _, o := range obs {
+		if o.RuleID == "web.id_enum" {
+			gotIPs[fmt.Sprint(o.Attributes["ip"])] = true
+		}
+	}
+	if gotIPs["198.51.100.10"] {
+		t.Fatalf("Next.js RSC prefetch must not trigger web.id_enum: %+v", obs)
+	}
+	if !gotIPs["198.51.100.20"] || !gotIPs["198.51.100.30"] {
+		t.Fatalf("API/query bypass attempt must still trigger web.id_enum: got %v", gotIPs)
+	}
+}

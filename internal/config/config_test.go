@@ -457,3 +457,28 @@ func TestCrowdSecAlertDetailsIsOptIn(t *testing.T) {
 		t.Fatal("invalid value accepted")
 	}
 }
+
+func TestLaravelProfileAllowsSttyShellProbeOnlyStrictly(t *testing.T) {
+	allow, err := CompileAll(wildcardsToRegexps(profiles["laravel"].ExecAllow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := func(cmd string) bool {
+		for _, re := range allow {
+			if re.MatchString(cmd) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, safe := range []string{"stty", "stty -a", "sh -c stty 2> /dev/null", "/bin/sh -c stty 2>/dev/null", "/usr/bin/dash -c stty 2> /dev/null"} {
+		if !matches(safe) {
+			t.Fatalf("laravel ExecAllow must match %q", safe)
+		}
+	}
+	for _, bad := range []string{"sh -c id", "sh -c stty && curl http://evil", "sh -c stty -F /dev/tty"} {
+		if matches(bad) {
+			t.Fatalf("laravel ExecAllow must reject %q", bad)
+		}
+	}
+}
